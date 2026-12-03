@@ -1,4 +1,5 @@
 pub mod abi;
+pub mod analytics;
 pub mod cli;
 pub mod keccak;
 pub mod keystore;

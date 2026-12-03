@@ -11,7 +11,8 @@ use qvault::keystore::{
     save_keystore_atomic,
 };
 use qvault::vault::{LiveVaultSession, parse_decimal_units};
-use qvault::web::{AppState, route_request};
+use qvault::analytics::AnalyticsStore;
+use qvault::web::{AppState, RequestMeta, route_request, route_request_with_meta};
 use qvault::wots::{VaultDomain, digest_to_digits};
 use qvault::xmss::{XmssTree, verify_xmss_signature};
 
@@ -318,4 +319,58 @@ fn cli_parser_and_abi_helpers() {
     let exec_cd = encode_execute_calldata(&recipient, 100, &[], 0, &[0u8; 32], &sig);
     assert!(exec_cd.len() > 700);
     let _ = parse_bytes32(&to_hex(&ih)).unwrap();
+}
+
+#[test]
+fn wasm_artifacts_and_persistent_analytics_endpoints_work() {
+    let tmp_dir = PathBuf::from(format!("/tmp/qvault-analytics-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let analytics = AnalyticsStore::new(Some(tmp_dir.clone()), Some("test-admin-secret".to_string()));
+    let state = AppState::with_analytics(analytics);
+
+    // 1. /qvault.wasm serves valid WebAssembly magic header (\0asm)
+    let wasm_resp = route_request("GET", "/qvault.wasm", &[], &state);
+    assert_eq!(wasm_resp.status, 200);
+    assert_eq!(wasm_resp.content_type, "application/wasm");
+    assert_eq!(&wasm_resp.body[0..4], b"\0asm");
+
+    // 2. /api/artifacts serves real compiled QVault & QVaultFactory bytecodes
+    let art_resp = route_request("GET", "/api/artifacts", &[], &state);
+    assert_eq!(art_resp.status, 200);
+    let art: serde_json::Value = serde_json::from_slice(&art_resp.body).unwrap();
+    assert!(art["QVault"]["bytecode"].as_str().unwrap().starts_with("0x60"));
+    assert!(art["QVaultFactory"]["bytecode"].as_str().unwrap().starts_with("0x60"));
+
+    // 3. POST /api/event records privacy-safe telemetry (truncates vault address prefix)
+    let ev_resp = route_request(
+        "POST",
+        "/api/event",
+        br#"{"event_type":"onchain_deploy","mode":"onchain","chain_id":84532,"tree_depth":10,"vault_address":"0x1234567890abcdef1234567890abcdef12345678","tx_hash":"0xaaaa"}"#,
+        &state,
+    );
+    assert_eq!(ev_resp.status, 200);
+
+    // 4. Unauthorized admin request rejected with 401
+    let unauth = route_request("GET", "/api/admin/stats", &[], &state);
+    assert_eq!(unauth.status, 401);
+
+    // 5. Authorized admin request returns persistent stats + truncated vault prefix
+    let meta = RequestMeta {
+        authorization: Some("Bearer test-admin-secret".to_string()),
+        user_agent: Some("test-agent".to_string()),
+        referer: None,
+    };
+    let stats_resp = route_request_with_meta("GET", "/api/admin/stats", &[], &state, &meta);
+    assert_eq!(stats_resp.status, 200);
+    let stats: serde_json::Value = serde_json::from_slice(&stats_resp.body).unwrap();
+    assert_eq!(stats["total_events"], 1);
+    assert_eq!(stats["onchain_deploys"], 1);
+    assert_eq!(stats["recent_events"][0]["vault_prefix"], "0x12345678");
+
+    let events_resp = route_request_with_meta("GET", "/api/admin/events?limit=10", &[], &state, &meta);
+    assert_eq!(events_resp.status, 200);
+    let evs: serde_json::Value = serde_json::from_slice(&events_resp.body).unwrap();
+    assert_eq!(evs["count"], 1);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

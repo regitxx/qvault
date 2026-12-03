@@ -1,0 +1,20 @@
+[package]
+name = "qvault-wasm"
+version = "0.2.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Zero-server-trust browser WebAssembly signer for QVault (WOTS+-128 + XMSS + EVM ABI)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

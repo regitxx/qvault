@@ -7,7 +7,8 @@ QVault protects existing **ETH, USDC, and ERC-20** assets today using **pure has
 - **Pure signature verification:** **55,235 gas** (`verifyView` at `depth=10` / 1,024 leaves) — **65× cheaper** than pure-Solidity Falcon-512 (~3.6M gas)
 - **Full end-to-end Commit-Reveal ETH spend:** **122,221 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)
 - **Compact signature payload:** **916 bytes** (`560B` WOTS+-128 + `32B` randomizer + `320B` Merkle proof + `4B` leaf index)
-- **Fast local Rust signer:** **~8 ms** to generate a 1,024-leaf XMSS tree, **50 µs** to sign, **60 µs** to verify
+- **Zero-server-trust Browser WASM signer (`qvault.wasm`):** **300 ms** 1,024-leaf tree gen, **0.58 ms** sign locally in Chrome/Safari/Firefox — private keys never leave your browser
+- **Live On-Chain + Instant Sandbox:** Deploy and operate real vaults on **Base Sepolia, Ethereum Sepolia, Base, Arbitrum, Optimism, and Ethereum Mainnet** via MetaMask/Rabby (relayer EOA pays gas only, zero custody authority), with WebCrypto AES-256-GCM backups 100% interoperable with the Rust CLI
 - **PQC Readiness Grade:** **A+ (100/100)** on [`pqradar`](https://github.com/regitxx/pqradar) — 0 Shor-breakable primitives, 0 lattice assumptions
 
 ---

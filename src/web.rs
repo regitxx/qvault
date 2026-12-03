@@ -7,8 +7,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::analytics::{AnalyticsEvent, AnalyticsStore, now_utc_iso8601};
 use crate::keccak::to_hex;
 use crate::vault::{LiveVaultSession, parse_decimal_units};
+
+/// Compiled zero-server-trust Rust -> WebAssembly browser signer (`assets/qvault.wasm`).
+pub const WASM_BYTES: &[u8] = include_bytes!("../assets/qvault.wasm");
+/// Compiled `solc 0.8.28` QVault & QVaultFactory bytecode + ABI artifacts (`contracts/artifacts.json`).
+pub const ARTIFACTS_JSON: &[u8] = include_bytes!("../contracts/artifacts.json");
 
 #[derive(Debug, Clone)]
 pub struct ServeConfig {
@@ -27,14 +33,32 @@ impl Default for ServeConfig {
 
 pub struct AppState {
     pub vaults: Mutex<HashMap<String, LiveVaultSession>>,
+    pub analytics: AnalyticsStore,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
             vaults: Mutex::new(HashMap::new()),
+            analytics: AnalyticsStore::from_env(),
         }
     }
+}
+
+impl AppState {
+    pub fn with_analytics(analytics: AnalyticsStore) -> Self {
+        Self {
+            vaults: Mutex::new(HashMap::new()),
+            analytics,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RequestMeta {
+    pub authorization: Option<String>,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +66,7 @@ pub struct HttpResponse {
     pub status: u16,
     pub status_text: &'static str,
     pub content_type: &'static str,
+    pub cache_control: &'static str,
     pub body: Vec<u8>,
 }
 
@@ -51,6 +76,7 @@ impl HttpResponse {
             status: 200,
             status_text: "OK",
             content_type: "text/html; charset=utf-8",
+            cache_control: "no-store",
             body: html.into_bytes(),
         }
     }
@@ -60,6 +86,7 @@ impl HttpResponse {
             status: 200,
             status_text: "OK",
             content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
             body: serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec()),
         }
     }
@@ -69,6 +96,7 @@ impl HttpResponse {
             status,
             status_text,
             content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
             body: serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default(),
         }
     }
@@ -81,8 +109,9 @@ pub fn run_web_server(cfg: ServeConfig) -> Result<(), String> {
 
     let state = Arc::new(AppState::default());
     eprintln!(
-        "qvault v{} web UI listening on http://{bind_addr}",
-        env!("CARGO_PKG_VERSION")
+        "qvault v{} web UI listening on http://{bind_addr} (wasm={} bytes)",
+        env!("CARGO_PKG_VERSION"),
+        WASM_BYTES.len()
     );
 
     for stream_res in listener.incoming() {
@@ -114,6 +143,7 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
     let target = parts[1];
 
     let mut content_length = 0usize;
+    let mut meta = RequestMeta::default();
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
@@ -121,8 +151,16 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("authorization") {
+                meta.authorization = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("user-agent") {
+                meta.user_agent = Some(val.chars().take(180).collect());
+            } else if key.eq_ignore_ascii_case("referer") {
+                meta.referer = Some(val.chars().take(240).collect());
             }
         }
     }
@@ -139,17 +177,18 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
         reader.read_exact(&mut body).map_err(|e| e.to_string())?;
     }
 
-    let resp = route_request(method, target, &body, state);
+    let resp = route_request_with_meta(method, target, &body, state, &meta);
     write_response(&mut stream, &resp)
 }
 
 fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Result<(), String> {
     let hdr = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         resp.status,
         resp.status_text,
         resp.content_type,
-        resp.body.len()
+        resp.body.len(),
+        resp.cache_control
     );
     stream.write_all(hdr.as_bytes()).map_err(|e| e.to_string())?;
     stream.write_all(&resp.body).map_err(|e| e.to_string())?;
@@ -159,27 +198,65 @@ fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Result<(), Str
 
 /// Pure HTTP router (unit-testable without sockets).
 pub fn route_request(method: &str, target: &str, body: &[u8], state: &AppState) -> HttpResponse {
-    let (path, _query) = target.split_once('?').unwrap_or((target, ""));
+    route_request_with_meta(method, target, body, state, &RequestMeta::default())
+}
+
+pub fn route_request_with_meta(
+    method: &str,
+    target: &str,
+    body: &[u8],
+    state: &AppState,
+    meta: &RequestMeta,
+) -> HttpResponse {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match (method, path) {
         ("GET", "/") => HttpResponse::ok_html(render_web_ui()),
         ("HEAD", "/") => HttpResponse {
             status: 200,
             status_text: "OK",
             content_type: "text/html; charset=utf-8",
+            cache_control: "no-store",
             body: Vec::new(),
+        },
+        ("GET", "/qvault.wasm") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/wasm",
+            cache_control: "public, max-age=3600",
+            body: WASM_BYTES.to_vec(),
+        },
+        ("HEAD", "/qvault.wasm") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/wasm",
+            cache_control: "public, max-age=3600",
+            body: Vec::new(),
+        },
+        ("GET", "/api/artifacts") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/json; charset=utf-8",
+            cache_control: "public, max-age=3600",
+            body: ARTIFACTS_JSON.to_vec(),
         },
         ("GET", "/health") => HttpResponse::ok_json(&json!({
             "status": "ok",
             "tool": "qvault",
-            "version": env!("CARGO_PKG_VERSION")
+            "version": env!("CARGO_PKG_VERSION"),
+            "wasm_bytes": WASM_BYTES.len()
         })),
         ("HEAD", "/health") => HttpResponse {
             status: 200,
             status_text: "OK",
             content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
             body: Vec::new(),
         },
-        ("POST", "/api/vault/create") => api_create_vault(body, state),
+        ("POST", "/api/event") => api_record_event(body, state, meta),
+        ("GET", "/api/admin/stats") => api_admin(false, query, state, meta),
+        ("GET", "/api/admin/events") => api_admin(true, query, state, meta),
+        // Server-side sandbox endpoints (retained for API & CLI compatibility)
+        ("POST", "/api/vault/create") => api_create_vault(body, state, meta),
         ("POST", "/api/vault/commit") => api_commit(body, state),
         ("POST", "/api/vault/execute") => api_execute(body, state),
         ("POST", "/api/vault/rotate") => api_rotate(body, state),
@@ -190,7 +267,80 @@ pub fn route_request(method: &str, target: &str, body: &[u8], state: &AppState) 
     }
 }
 
-fn api_create_vault(body: &[u8], state: &AppState) -> HttpResponse {
+fn api_record_event(body: &[u8], state: &AppState, meta: &RequestMeta) -> HttpResponse {
+    let Ok(req) = serde_json::from_slice::<Value>(body) else {
+        return HttpResponse::err_json(400, "Bad Request", "Invalid JSON");
+    };
+    let event_type = req
+        .get("event_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .chars()
+        .take(40)
+        .collect::<String>();
+    let mode = req
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(24).collect());
+    let chain_id = req.get("chain_id").and_then(|v| v.as_u64());
+    let tree_depth = req.get("tree_depth").and_then(|v| v.as_u64()).map(|d| d as u8);
+    // Truncate vault address to 10-char prefix for privacy
+    let vault_prefix = req
+        .get("vault_address")
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(10).collect());
+    let tx_hash = req
+        .get("tx_hash")
+        .and_then(|v| v.as_str())
+        .filter(|s| s.starts_with("0x") && s.len() <= 66)
+        .map(|s| s.to_string());
+
+    state.analytics.record(AnalyticsEvent {
+        timestamp_utc: now_utc_iso8601(),
+        event_type,
+        mode,
+        chain_id,
+        tree_depth,
+        vault_prefix,
+        tx_hash,
+        user_agent: meta.user_agent.clone(),
+        referer: meta.referer.clone(),
+    });
+    HttpResponse::ok_json(&json!({ "ok": true }))
+}
+
+fn api_admin(raw_events: bool, query: &str, state: &AppState, meta: &RequestMeta) -> HttpResponse {
+    if !state.analytics.has_admin_token() {
+        return HttpResponse::err_json(404, "Not Found", "Endpoint not found");
+    }
+    let presented = meta
+        .authorization
+        .as_deref()
+        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+        .unwrap_or("");
+    if !state.analytics.verify_token(presented) {
+        return HttpResponse::err_json(401, "Unauthorized", "Invalid or missing bearer token");
+    }
+    if raw_events {
+        let mut limit = 200usize;
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "limit" {
+                    if let Ok(n) = v.parse::<usize>() {
+                        limit = n.clamp(1, 5000);
+                    }
+                }
+            }
+        }
+        let all = state.analytics.read_all();
+        let events: Vec<AnalyticsEvent> = all.into_iter().rev().take(limit).collect();
+        HttpResponse::ok_json(&json!({ "count": events.len(), "events": events }))
+    } else {
+        HttpResponse::ok_json(&state.analytics.summary_json())
+    }
+}
+
+fn api_create_vault(body: &[u8], state: &AppState, meta: &RequestMeta) -> HttpResponse {
     let req: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
     let name = req
         .get("name")
@@ -217,14 +367,26 @@ fn api_create_vault(body: &[u8], state: &AppState) -> HttpResponse {
         chain_id,
         depth,
         threshold_wei,
-        10_000_000_000_000_000_000, // 10.0000 ETH demo balance
-        25_000_000_000,             // 25,000.00 USDC demo balance
+        10_000_000_000_000_000_000,
+        25_000_000_000,
     ) {
         Ok(s) => s,
         Err(e) => return HttpResponse::err_json(400, "Bad Request", &e),
     };
 
     let snap = session.snapshot();
+    state.analytics.record(AnalyticsEvent {
+        timestamp_utc: now_utc_iso8601(),
+        event_type: "api_sandbox_create".to_string(),
+        mode: Some("api_sandbox".to_string()),
+        chain_id: Some(chain_id),
+        tree_depth: Some(depth),
+        vault_prefix: Some(snap.vault_address.chars().take(10).collect()),
+        tx_hash: None,
+        user_agent: meta.user_agent.clone(),
+        referer: meta.referer.clone(),
+    });
+
     let mut map = state.vaults.lock().unwrap();
     if map.len() > 200 {
         map.clear();
@@ -242,13 +404,14 @@ fn api_commit(body: &[u8], state: &AppState) -> HttpResponse {
     };
     let asset = req.get("asset").and_then(|v| v.as_str()).unwrap_or("ETH");
     let to = req.get("to").and_then(|v| v.as_str()).unwrap_or("");
-    let amount = req.get("amount").and_then(|v| v.as_str()).unwrap_or("0");
+    let amount = req.get("amount").and_then(|v| v.as_str()).unwrap_or("");
+    let deadline = req.get("deadline").and_then(|v| v.as_u64()).unwrap_or(0);
 
     let mut map = state.vaults.lock().unwrap();
     let Some(v) = map.get_mut(id) else {
-        return HttpResponse::err_json(404, "Not Found", "Vault session expired or not found — create a vault first");
+        return HttpResponse::err_json(404, "Not Found", "Vault session not found");
     };
-    match v.commit_transfer(asset, to, amount, 0) {
+    match v.commit_transfer(asset, to, amount, deadline) {
         Ok((commitment, salt, calldata)) => HttpResponse::ok_json(&json!({
             "commitment": to_hex(&commitment),
             "commit_salt": to_hex(&salt),
@@ -268,20 +431,20 @@ fn api_execute(body: &[u8], state: &AppState) -> HttpResponse {
     };
     let asset = req.get("asset").and_then(|v| v.as_str()).unwrap_or("ETH");
     let to = req.get("to").and_then(|v| v.as_str()).unwrap_or("");
-    let amount = req.get("amount").and_then(|v| v.as_str()).unwrap_or("0");
-    let salt = req.get("commit_salt").and_then(|v| v.as_str());
+    let amount = req.get("amount").and_then(|v| v.as_str()).unwrap_or("");
+    let deadline = req.get("deadline").and_then(|v| v.as_u64()).unwrap_or(0);
+    let commit_salt = req.get("commit_salt").and_then(|v| v.as_str());
 
     let mut map = state.vaults.lock().unwrap();
     let Some(v) = map.get_mut(id) else {
         return HttpResponse::err_json(404, "Not Found", "Vault session not found");
     };
-    match v.execute_transfer(asset, to, amount, 0, salt) {
-        Ok((sig, calldata, activity)) => HttpResponse::ok_json(&json!({
+    match v.execute_transfer(asset, to, amount, deadline, commit_salt) {
+        Ok((sig, calldata, item)) => HttpResponse::ok_json(&json!({
             "leaf_index": sig.leaf_index,
             "sig_bytes": sig.total_bytes(),
-            "randomizer": to_hex(&sig.randomizer),
             "calldata": to_hex(&calldata),
-            "activity": activity,
+            "activity": item,
             "vault": v.snapshot()
         })),
         Err(e) => HttpResponse::err_json(400, "Bad Request", &e),
@@ -295,12 +458,12 @@ fn api_rotate(body: &[u8], state: &AppState) -> HttpResponse {
     let Some(id) = req.get("vault_id").and_then(|v| v.as_str()) else {
         return HttpResponse::err_json(400, "Bad Request", "Missing vault_id");
     };
+    let new_depth = req.get("new_depth").and_then(|v| v.as_u64()).unwrap_or(10).clamp(4, 12) as u8;
     let mut map = state.vaults.lock().unwrap();
     let Some(v) = map.get_mut(id) else {
         return HttpResponse::err_json(404, "Not Found", "Vault session not found");
     };
-    let depth = v.tree.depth;
-    match v.rotate_root(depth) {
+    match v.rotate_root(new_depth) {
         Ok(item) => HttpResponse::ok_json(&json!({ "activity": item, "vault": v.snapshot() })),
         Err(e) => HttpResponse::err_json(400, "Bad Request", &e),
     }
@@ -361,7 +524,8 @@ fn api_export_keystore(body: &[u8], state: &AppState) -> HttpResponse {
     }
 }
 
-/// Clean, minimal, non-AI Swiss-editorial Web Vault UI matching PQC Radar's calm design language.
+/// Clean, minimal, non-AI Swiss-editorial Self-Custodial Web Vault UI.
+/// All cryptography (WOTS+-128 + XMSS + AES-256-GCM keystore) runs 100% locally in Browser WebAssembly + WebCrypto.
 pub fn render_web_ui() -> String {
     format!(
         r##"<!DOCTYPE html>
@@ -370,9 +534,9 @@ pub fn render_web_ui() -> String {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>QVault — Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault</title>
-<meta name="description" content="Protect ETH and ERC-20 assets with pure hash-based WOTS+-128 + XMSS smart vaults (55,235 verify gas — 65x cheaper than Solidity Falcon-512, zero secp256k1, zero lattice assumptions, anti-frontrun commit-reveal)." />
-<meta property="og:title" content="QVault — Post-Quantum Smart Vault for Existing Crypto" />
-<meta property="og:description" content="Zero elliptic curves. Zero lattice assumptions. Pure Keccak-256 WOTS+-128 + XMSS vault verified on Ethereum Cancun & Prague EVM at 55,235 verify gas (~122k total tx)." />
+<meta name="description" content="Self-custodial post-quantum smart vault for ETH and ERC-20. Pure Keccak-256 WOTS+-128 + XMSS (55,235 verify gas — 65x cheaper than Falcon-512). Local Browser WASM signing." />
+<meta property="og:title" content="QVault — Post-Quantum Crypto Vault for Ethereum & L2s" />
+<meta property="og:description" content="Zero elliptic curves. Zero lattice assumptions. Pure hash-based WOTS+-128 + XMSS smart vault running in Browser WASM & EVM at 55,235 verify gas." />
 <style>
   :root {{
     --bg: #fafafa;
@@ -394,14 +558,14 @@ pub fn render_web_ui() -> String {
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Helvetica, Arial, sans-serif;
     font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased;
   }}
-  .wrap {{ max-width: 960px; margin: 0 auto; padding: 36px 20px 80px; }}
+  .wrap {{ max-width: 980px; margin: 0 auto; padding: 32px 20px 80px; }}
   nav {{
-    display: flex; justify-content: space-between; align-items: center;
-    padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 32px;
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 28px;
   }}
   .brand {{ font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }}
   .brand span {{ color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }}
-  .nav-links {{ display: flex; gap: 14px; align-items: center; font-size: 13px; }}
+  .nav-links {{ display: flex; gap: 12px; align-items: center; font-size: 13px; flex-wrap: wrap; }}
   .nav-links a {{ color: var(--muted); text-decoration: none; }}
   .nav-links a:hover {{ color: var(--ink); }}
   .star-btn {{
@@ -412,14 +576,27 @@ pub fn render_web_ui() -> String {
   }}
   .star-btn:hover {{ background: var(--subtle); }}
   h1 {{ margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.25; }}
-  .lead {{ margin: 8px 0 24px; color: var(--muted); font-size: 15px; max-width: 680px; }}
+  .lead {{ margin: 8px 0 22px; color: var(--muted); font-size: 15px; max-width: 720px; }}
+  .mode-bar {{
+    display: inline-flex; background: var(--subtle); border: 1px solid var(--border);
+    border-radius: 8px; padding: 3px; margin-bottom: 18px;
+  }}
+  .mode-tab {{
+    border: none; background: transparent; color: var(--muted); padding: 7px 14px;
+    border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer;
+  }}
+  .mode-tab.active {{
+    background: var(--surface); color: var(--ink);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }}
   .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 16px; }}
   .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }}
-  .grid-4 {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }}
-  @media (max-width: 740px) {{ .grid-2 {{ grid-template-columns: 1fr; }} }}
+  .grid-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }}
+  .grid-4 {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }}
+  @media (max-width: 760px) {{ .grid-2, .grid-3 {{ grid-template-columns: 1fr; }} }}
   .metric {{ background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }}
   .metric .l {{ font-size: 12px; color: var(--muted); }}
-  .metric .v {{ font-size: 20px; font-weight: 600; margin-top: 2px; letter-spacing: -0.02em; }}
+  .metric .v {{ font-size: 19px; font-weight: 600; margin-top: 2px; letter-spacing: -0.02em; }}
   .metric .s {{ font-size: 11px; color: var(--muted); margin-top: 2px; }}
   .row {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
   label.fld {{ display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 500; }}
@@ -429,9 +606,10 @@ pub fn render_web_ui() -> String {
   }}
   button.primary {{
     background: var(--ink); color: #fff; border: 1px solid var(--ink);
-    padding: 9px 16px; border-radius: 7px; font-size: 13px; font-weight: 500; cursor: pointer;
+    padding: 9px 15px; border-radius: 7px; font-size: 13px; font-weight: 500; cursor: pointer;
   }}
   button.primary:hover {{ opacity: 0.9; }}
+  button.primary:disabled {{ opacity: 0.45; cursor: not-allowed; }}
   button.secondary {{
     background: var(--surface); color: var(--ink); border: 1px solid var(--border);
     padding: 8px 13px; border-radius: 7px; font-size: 13px; font-weight: 500; cursor: pointer;
@@ -448,24 +626,23 @@ pub fn render_web_ui() -> String {
   code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; font-size: 12px; word-break: break-all; }}
   pre {{
     margin: 6px 0 0; padding: 10px 12px; background: var(--subtle); border: 1px solid var(--border);
-    border-radius: 6px; overflow-x: auto; font-size: 11px; max-height: 140px;
+    border-radius: 7px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    font-size: 11.5px; overflow-x: auto; max-height: 150px;
   }}
-  .bar {{ height: 7px; background: var(--subtle); border-radius: 999px; overflow: hidden; margin-top: 6px; }}
-  .bar-fill {{ height: 100%; background: var(--ink); }}
-  .notice {{ padding: 11px 14px; border-radius: 7px; font-size: 13px; margin-bottom: 14px; border: 1px solid var(--border); }}
-  .notice.ok {{ background: var(--ok-bg); border-color: #bbf7d0; color: var(--ok); }}
-  .notice.warn {{ background: var(--warn-bg); border-color: #fde68a; color: var(--warn); }}
-  .notice.bad {{ background: var(--bad-bg); border-color: #fecaca; color: var(--bad); }}
-  .kv {{ display: grid; grid-template-columns: 150px 1fr; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }}
-  .kv:last-child {{ border-bottom: none; }}
+  .kv {{ display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 13px; }}
   .kv .k {{ color: var(--muted); }}
-  h2 {{ font-size: 15px; font-weight: 600; margin: 0 0 12px; letter-spacing: -0.01em; }}
-  footer {{
-    margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--border);
-    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
-    font-size: 12px; color: var(--muted);
-  }}
-  footer a {{ color: var(--ink); text-decoration: none; }}
+  .alert {{ padding: 10px 12px; border-radius: 7px; font-size: 13px; margin-top: 10px; }}
+  .alert-ok {{ background: var(--ok-bg); color: var(--ok); border: 1px solid #bbf7d0; }}
+  .alert-warn {{ background: var(--warn-bg); color: var(--warn); border: 1px solid #fde68a; }}
+  .alert-bad {{ background: var(--bad-bg); color: var(--bad); border: 1px solid #fecaca; }}
+  .act-item {{ border-top: 1px solid var(--border); padding: 11px 0; font-size: 13px; }}
+  .act-item:first-child {{ border-top: none; padding-top: 0; }}
+  .hidden {{ display: none !important; }}
+  .section-title {{ font-size: 14px; font-weight: 600; margin: 0 0 12px; }}
+  .mono-link {{ color: var(--ink); text-decoration: underline; text-underline-offset: 2px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }}
+  footer {{ margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }}
+  footer a {{ color: var(--muted); text-decoration: none; }}
+  footer a:hover {{ color: var(--ink); }}
 </style>
 </head>
 <body>
@@ -473,297 +650,1229 @@ pub fn render_web_ui() -> String {
   <nav>
     <div class="brand">QVault <span>v{version}</span></div>
     <div class="nav-links">
+      <span id="wasm-status" class="pill pill-warn">Loading Browser WASM…</span>
       <a href="https://pqradar.reziiix.com" target="_blank" rel="noopener">PQC Radar</a>
-      <a href="https://github.com/regitxx/qvault/blob/main/COMMERCIAL-LICENSE.md" target="_blank" rel="noopener">Enterprise</a>
-      <a class="star-btn" href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">Star on GitHub</a>
+      <a href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">Contracts</a>
+      <a class="star-btn" href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>
+        Star on GitHub
+      </a>
     </div>
   </nav>
 
-  <h1>A quantum-safe vault for your existing ETH &amp; USDC.</h1>
-  <p class="lead">Zero elliptic curves. Zero lattice assumptions. Pure hash-based <code>WOTS+-128 + XMSS</code> verification running natively on Ethereum, Base, and Arbitrum at <strong>55,235 verify gas</strong> (65&times; cheaper than Solidity Falcon-512; 122k full Commit-Reveal tx), with 2-phase anti-frontrunning.</p>
+  <h1>Zero-curve, zero-lattice quantum-safe vault.</h1>
+  <p class="lead">
+    Protect ETH and ERC-20 tokens using pure hash-based <code>WOTS+-128 + XMSS</code> verified in Solidity at <strong>55,235 gas</strong> (65&times; cheaper than Falcon-512).
+    <strong>All private keys and signatures run 100% locally in your browser via Rust WebAssembly</strong> — secrets never leave your device.
+  </p>
 
-  <div id="setup-card" class="card">
-    <h2>Create a Post-Quantum Vault</h2>
-    <div class="grid-4" style="margin-bottom:14px;">
-      <div>
-        <label class="fld">Vault Name</label>
-        <input id="v-name" type="text" value="Treasury Vault" />
-      </div>
-      <div>
-        <label class="fld">Network</label>
-        <select id="v-chain">
-          <option value="1">Ethereum Mainnet (1)</option>
-          <option value="8453">Base (8453)</option>
-          <option value="42161">Arbitrum One (42161)</option>
-          <option value="10">Optimism (10)</option>
-        </select>
-      </div>
-      <div>
-        <label class="fld">XMSS Leaf Capacity</label>
-        <select id="v-depth">
-          <option value="8">256 one-time signatures (~8ms)</option>
-          <option value="10" selected>1,024 one-time signatures (~25ms)</option>
-          <option value="12">4,096 one-time signatures (~95ms)</option>
-        </select>
-      </div>
-      <div>
-        <label class="fld">Commit-Reveal Threshold (ETH)</label>
-        <input id="v-thresh" type="text" value="0.5" />
-      </div>
+  <div class="row" style="justify-content:space-between;margin-bottom:14px;">
+    <div class="mode-bar" style="margin-bottom:0;">
+      <button id="tab-onchain" class="mode-tab active" onclick="switchMode('onchain')">Live On-Chain (Real EVM)</button>
+      <button id="tab-sandbox" class="mode-tab" onclick="switchMode('sandbox')">Instant Sandbox (No Wallet)</button>
     </div>
-    <button id="create-btn" class="primary" onclick="createVault()">Generate XMSS Merkle Vault</button>
-    <span style="margin-left:12px;font-size:12px;color:var(--muted);">Generates real Keccak-256 WOTS+-128 spending &amp; cold-recovery trees in Rust.</span>
+    <div id="wallet-controls" class="row">
+      <select id="chain-select" style="width:auto;padding:7px 10px;" onchange="onChainChanged()">
+        <option value="84532" selected>Base Sepolia (Testnet — Recommended)</option>
+        <option value="11155111">Ethereum Sepolia (Testnet)</option>
+        <option value="8453">Base Mainnet</option>
+        <option value="42161">Arbitrum One</option>
+        <option value="10">Optimism</option>
+        <option value="1">Ethereum Mainnet</option>
+      </select>
+      <button id="btn-connect" class="primary" onclick="connectWallet()">Connect Wallet</button>
+    </div>
   </div>
 
-  <div id="workspace" style="display:none;">
-    <div id="status-msg"></div>
+  <div id="mainnet-warning" class="alert alert-warn hidden" style="margin-bottom:14px;">
+    <strong>Mainnet notice:</strong> QVault v{version} contracts are verified with automated Rust + EVM tests, but have not yet undergone a third-party external audit. Test on <strong>Base Sepolia</strong> first or use small test amounts only.
+  </div>
+
+  <div id="global-status"></div>
+
+  <!-- SETUP PANEL -->
+  <div id="setup-panel" class="grid-2">
+    <div class="card">
+      <div class="section-title" id="create-title">1. Create &amp; Deploy Quantum-Safe Vault</div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div>
+          <label class="fld">Vault Name</label>
+          <input id="in-name" value="Primary Quantum Vault" />
+        </div>
+        <div>
+          <label class="fld">XMSS Key Tree Depth</label>
+          <select id="in-depth">
+            <option value="6">Depth 6 (64 one-time txs — ultra-fast)</option>
+            <option value="8">Depth 8 (256 one-time txs)</option>
+            <option value="10" selected>Depth 10 (1,024 one-time txs)</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div>
+          <label class="fld">Commit-Reveal Threshold (ETH)</label>
+          <input id="in-threshold" value="0.05" />
+        </div>
+        <div>
+          <label class="fld">Backup Passphrase (AES-256-GCM)</label>
+          <input id="in-pass" type="password" placeholder="min 8 chars — encrypts local backup" />
+        </div>
+      </div>
+      <div class="row">
+        <button id="btn-create" class="primary" onclick="createVault()">Generate Keys in WASM &amp; Deploy Vault</button>
+      </div>
+      <div id="onchain-hint" style="font-size:12px;color:var(--muted);margin-top:10px;">
+        Your connected wallet only pays gas to broadcast transactions — it holds <strong>zero spending power</strong> over your vault. Need free Base Sepolia ETH?
+        <a href="https://portal.cdp.coinbase.com/products/faucet" target="_blank" rel="noopener" style="color:var(--ink);">Base Sepolia Faucet</a>.
+      </div>
+    </div>
 
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
-        <div>
-          <strong id="w-name" style="font-size:16px;"></strong>
-          <span id="w-state-pill" class="pill pill-ok" style="margin-left:8px;">Active</span>
-        </div>
+      <div class="section-title">2. Restore Existing Encrypted Vault Backup</div>
+      <p style="font-size:13px;color:var(--muted);margin:0 0 12px;">
+        Load a <code>qvault-keystore-v1</code> JSON exported from this browser or from the Rust <code>qvault</code> CLI. Decrypts 100% locally via WebCrypto and syncs burned leaves from on-chain state.
+      </p>
+      <div style="margin-bottom:10px;">
+        <label class="fld">Keystore File (.json)</label>
+        <input id="in-import-file" type="file" accept=".json,application/json" />
+      </div>
+      <div style="margin-bottom:12px;">
+        <label class="fld">Keystore Passphrase</label>
+        <input id="in-import-pass" type="password" placeholder="Enter passphrase to unlock locally" />
+      </div>
+      <button class="secondary" onclick="importKeystore()">Unlock Locally &amp; Sync On-Chain</button>
+    </div>
+  </div>
+
+  <!-- ACTIVE VAULT DASHBOARD -->
+  <div id="vault-panel" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:14px;">
         <div class="row">
-          <span class="pill pill-ok">Zero secp256k1</span>
-          <span class="pill pill-ok">Zero Lattices</span>
+          <strong id="v-name" style="font-size:16px;"></strong>
+          <span id="v-mode-pill" class="pill pill-ok">On-Chain</span>
+          <span id="v-status-pill" class="pill pill-ok">Active · Zero Curve · Zero Lattice</span>
           <span class="pill pill-ok">55,235 Verify Gas (65&times; vs Falcon)</span>
         </div>
+        <div class="row">
+          <button id="btn-sync" class="secondary" onclick="syncOnChainState()">Sync On-Chain</button>
+          <button class="secondary" onclick="downloadKeystore()">Download Encrypted Backup</button>
+          <button class="secondary" onclick="closeVault()">Switch Vault</button>
+        </div>
       </div>
 
-      <div class="grid-4" style="margin-bottom:14px;">
-        <div class="metric"><div class="l">ETH Balance</div><div class="v" id="w-eth"></div><div class="s">Simulated vault balance</div></div>
-        <div class="metric"><div class="l">USDC Balance</div><div class="v" id="w-usdc"></div><div class="s">ERC-20 protected</div></div>
+      <div class="grid-4" style="margin-bottom:16px;">
+        <div class="metric">
+          <div class="l">ETH Balance</div>
+          <div class="v" id="m-eth">—</div>
+          <div class="s" id="m-chain">Base Sepolia</div>
+        </div>
+        <div class="metric">
+          <div class="l">USDC Balance</div>
+          <div class="v" id="m-usdc">—</div>
+          <div class="s">ERC-20 guarded by XMSS</div>
+        </div>
         <div class="metric">
           <div class="l">One-Time Leaves Left</div>
-          <div class="v" id="w-leaves"></div>
-          <div class="bar"><div id="w-bar" class="bar-fill" style="width:100%"></div></div>
+          <div class="v" id="m-leaves">—</div>
+          <div class="s" id="m-epoch">Epoch #0</div>
         </div>
-        <div class="metric"><div class="l">Root Epoch / Block</div><div class="v" id="w-epoch"></div><div class="s" id="w-gentime"></div></div>
+        <div class="metric">
+          <div class="l">WASM Signer</div>
+          <div class="v" id="m-wasm-speed">—</div>
+          <div class="s">100% client-side keys</div>
+        </div>
       </div>
 
-      <div class="kv"><div class="k">CREATE2 Address</div><div><code id="w-addr"></code></div></div>
-      <div class="kv"><div class="k">On-Chain XMSS Root</div><div><code id="w-root"></code> <span style="color:var(--muted);font-size:12px;">(only hash stored on-chain; zero pubkey exposed)</span></div></div>
-      <div class="kv"><div class="k">Cold Recovery Root</div><div><code id="w-rec-root"></code></div></div>
-      <div class="kv"><div class="k">Emergency Freeze Hash</div><div><code id="w-freeze-hash"></code></div></div>
+      <div class="kv">
+        <div class="k">Vault Address</div><div id="v-addr-wrap"><code id="v-addr"></code></div>
+        <div class="k">XMSS Merkle Root</div><div><code id="v-root"></code></div>
+        <div class="k">Cold Recovery Root</div><div><code id="v-rec"></code></div>
+        <div class="k">Freeze Commitment</div><div><code id="v-freeze"></code></div>
+        <div class="k">Block / Threshold</div><div id="v-block-info"></div>
+      </div>
+
+      <div id="fund-box" class="row" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+        <span style="font-size:13px;color:var(--muted);">Fund vault from connected wallet:</span>
+        <input id="in-fund-eth" value="0.01" style="width:110px;" />
+        <button class="secondary" onclick="fundVaultOnChain()">Deposit ETH</button>
+      </div>
     </div>
 
     <div class="grid-2">
+      <!-- SEND PANEL -->
       <div class="card">
-        <h2>Protected Transfer (Anti-Frontrun Commit-Reveal)</h2>
-        <div style="display:grid;gap:10px;">
-          <div class="grid-2">
-            <div>
-              <label class="fld">Asset</label>
-              <select id="tx-asset"><option value="ETH">ETH</option><option value="USDC">USDC</option></select>
-            </div>
-            <div>
-              <label class="fld">Amount</label>
-              <input id="tx-amount" type="text" value="1.25" />
-            </div>
+        <div class="section-title">Quantum-Safe Transfer (ETH / ERC-20)</div>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div>
+            <label class="fld">Asset</label>
+            <select id="tx-asset" onchange="onAssetChanged()">
+              <option value="ETH">ETH (Native)</option>
+              <option value="USDC">USDC (Chain Preset)</option>
+              <option value="CUSTOM">Custom ERC-20</option>
+            </select>
           </div>
           <div>
-            <label class="fld">Recipient Address</label>
-            <input id="tx-to" type="text" value="0x000000000000000000000000000000000000dEaD" />
-          </div>
-          <div class="row" style="margin-top:4px;">
-            <button class="secondary" onclick="commitTx()">1. Commit Intent (Block N)</button>
-            <button class="primary" onclick="executeTx()">2. Sign WOTS+-128 &amp; Execute</button>
-          </div>
-          <div id="commit-box" style="display:none;font-size:12px;color:var(--ok);background:var(--ok-bg);border:1px solid #bbf7d0;padding:8px 10px;border-radius:6px;">
-            Commitment locked! Salt: <code id="commit-salt-view"></code>
-          </div>
-          <div id="calldata-box" style="display:none;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span style="font-size:12px;color:var(--muted);font-weight:500;">Verified On-Chain Calldata (<span id="sig-meta"></span>)</span>
-              <button class="secondary" style="padding:3px 8px;font-size:11px;" onclick="navigator.clipboard.writeText(document.getElementById('calldata-pre').textContent)">Copy Hex</button>
-            </div>
-            <pre id="calldata-pre"></pre>
+            <label class="fld">Amount</label>
+            <input id="tx-amount" value="0.01" />
           </div>
         </div>
+        <div id="custom-token-row" class="grid-2 hidden" style="margin-bottom:10px;">
+          <div>
+            <label class="fld">ERC-20 Token Address</label>
+            <input id="tx-token-addr" placeholder="0x..." />
+          </div>
+          <div>
+            <label class="fld">Token Decimals</label>
+            <input id="tx-token-dec" value="18" />
+          </div>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label class="fld">Recipient Address</label>
+          <input id="tx-to" value="0x000000000000000000000000000000000000bEEF" />
+        </div>
+        <div style="margin-bottom:12px;">
+          <label class="fld">Commit Salt (auto-filled by Phase 1 for high-value anti-frontrun)</label>
+          <input id="tx-salt" placeholder="Optional for < threshold; required for >= threshold" />
+        </div>
+        <div class="row">
+          <button class="secondary" onclick="phase1Commit()">1. Phase 1 Commit (0 sig leaked)</button>
+          <button class="primary" onclick="phase2Execute()">2. Sign in WASM &amp; Execute</button>
+        </div>
+        <div id="tx-feedback"></div>
       </div>
 
+      <!-- SECURITY & LIFECYCLE PANEL -->
       <div class="card">
-        <h2>Vault Lifecycle &amp; Emergency Controls</h2>
-        <p style="font-size:13px;color:var(--muted);margin-top:0;">Rotate to a fresh XMSS tree before running out of leaves, trigger a 47.8k-gas hash-locked emergency freeze, or export an AES-256-GCM encrypted backup.</p>
-        <div class="row" style="margin-bottom:14px;">
+        <div class="section-title">Rotation, Emergency Freeze &amp; Cold Recovery</div>
+        <p style="font-size:13px;color:var(--muted);margin:0 0 12px;">
+          Rotate to 1,024 fresh keys at the exact same vault address, freeze instantly in 47.8k gas without touching XMSS leaves, or recover via your offline cold-storage XMSS tree.
+        </p>
+        <div class="row" style="margin-bottom:12px;">
           <button class="secondary" onclick="rotateRoot()">Rotate XMSS Root</button>
-          <button class="danger" onclick="freezeVault()">Emergency Freeze</button>
-          <button class="secondary" onclick="recoverVault()">Cold XMSS Recovery</button>
+          <button class="danger" onclick="emergencyFreeze()">Emergency Freeze</button>
         </div>
-        <div style="border-top:1px solid var(--border);padding-top:14px;">
-          <label class="fld">Export AES-256-GCM Encrypted Keystore (min 8 chars)</label>
-          <div class="row">
-            <input id="ks-pass" type="password" placeholder="Enter backup passphrase..." style="flex:1;" />
-            <button class="secondary" onclick="exportKeystore()">Download Backup</button>
-          </div>
+        <div class="row" style="margin-bottom:12px;">
+          <button class="secondary" onclick="initiateRecovery()">1. Initiate Cold Recovery</button>
+          <button class="secondary" onclick="finalizeRecovery()">2. Finalize Recovery</button>
         </div>
+        <div id="pending-recovery-info" style="font-size:12px;color:var(--muted);"></div>
+        <div id="sec-feedback"></div>
       </div>
     </div>
 
+    <div id="calldata-card" class="card hidden">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:13px;">Latest Signed EVM Calldata (WOTS+-128 + XMSS)</strong>
+        <span id="sig-meta" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+      <pre id="sig-calldata"></pre>
+    </div>
+
     <div class="card">
-      <h2>Cryptographic Activity Log</h2>
-      <div id="history-list" style="font-size:13px;color:var(--muted);">No transactions yet.</div>
+      <div class="section-title">Vault Activity &amp; On-Chain Receipts</div>
+      <div id="activity-list" style="color:var(--muted);font-size:13px;">No transactions yet.</div>
     </div>
   </div>
 
   <footer>
-    <span>QVault &middot; Open Source under AGPL-3.0 &middot; Pure Keccak-256 Hash-Based Security</span>
-    <span>Enterprise custody licensing: <a href="mailto:admin@reziiix.com">admin@reziiix.com</a></span>
+    <div>Open-core AGPL-3.0 · Commercial licensing: <a href="mailto:admin@reziiix.com">admin@reziiix.com</a></div>
+    <div>Pure Keccak-256 WOTS+-128 + XMSS · 100% Client-Side Browser WASM · Zero Curve · Zero Lattice</div>
   </footer>
 </div>
 
 <script>
-let vaultId = null;
-let activeCommitSalt = null;
+const CHAINS = {{
+  84532: {{ name: 'Base Sepolia', hex: '0x14a34', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org', usdc: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', testnet: true }},
+  11155111: {{ name: 'Ethereum Sepolia', hex: '0xaa36a7', rpc: 'https://rpc.sepolia.org', explorer: 'https://sepolia.etherscan.io', usdc: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', testnet: true }},
+  8453: {{ name: 'Base Mainnet', hex: '0x2105', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', testnet: false }},
+  42161: {{ name: 'Arbitrum One', hex: '0xa4b1', rpc: 'https://arb1.arbitrum.io/rpc', explorer: 'https://arbiscan.io', usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', testnet: false }},
+  10: {{ name: 'Optimism', hex: '0xa', rpc: 'https://mainnet.optimism.io', explorer: 'https://optimistic.etherscan.io', usdc: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', testnet: false }},
+  1: {{ name: 'Ethereum Mainnet', hex: '0x1', rpc: 'https://eth.llamarpc.com', explorer: 'https://etherscan.io', usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', testnet: false }},
+}};
 
-function esc(s) {{
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+let wasmExports = null;
+let contractArtifacts = null;
+let appMode = 'onchain'; // 'onchain' | 'sandbox'
+let walletAccount = null;
+let activeVault = null; // local self-custodial state (secrets NEVER leave browser!)
+
+const textEnc = new TextEncoder();
+const textDec = new TextDecoder();
+
+function randHex32() {{
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  return '0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}}
+function bytesToBase64(bytes) {{
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}}
+function base64ToBytes(b64) {{
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}}
+function parseUnits(str, dec) {{
+  const clean = (str || '').trim();
+  if (!clean || !/^\d*(\.\d*)?$/.test(clean)) throw new Error('Invalid decimal amount');
+  const [w = '0', f = ''] = clean.split('.');
+  const frac = (f + '0'.repeat(dec)).slice(0, dec);
+  return BigInt(w || '0') * (10n ** BigInt(dec)) + BigInt(frac || '0');
+}}
+function formatUnits(val, dec, showDec = 4) {{
+  const v = BigInt(val);
+  const base = 10n ** BigInt(dec);
+  const whole = v / base;
+  const frac = (v % base).toString().padStart(dec, '0').slice(0, showDec);
+  return `${{whole}}.${{frac}}`;
 }}
 
-function flash(msg, tone) {{
-  document.getElementById('status-msg').innerHTML = `<div class="notice ${{tone}}">${{esc(msg)}}</div>`;
+function wasmCall(payload) {{
+  if (!wasmExports) throw new Error('Browser WASM module still loading — retry in 1 second.');
+  const reqBytes = textEnc.encode(JSON.stringify(payload));
+  const reqPtr = wasmExports.qvault_alloc(reqBytes.length);
+  new Uint8Array(wasmExports.memory.buffer, reqPtr, reqBytes.length).set(reqBytes);
+  const outPtr = wasmExports.qvault_exec(reqPtr, reqBytes.length);
+  const outLen = wasmExports.qvault_last_len();
+  const respText = textDec.decode(new Uint8Array(wasmExports.memory.buffer, outPtr, outLen));
+  wasmExports.qvault_free(reqPtr, reqBytes.length);
+  wasmExports.qvault_free(outPtr, outLen);
+  const parsed = JSON.parse(respText);
+  if (parsed.error) throw new Error(parsed.error);
+  return parsed;
 }}
 
-function renderVault(v) {{
-  vaultId = v.id;
-  document.getElementById('workspace').style.display = 'block';
-  document.getElementById('w-name').textContent = v.name;
-  const pill = document.getElementById('w-state-pill');
-  pill.textContent = v.frozen ? 'FROZEN' : 'Active';
-  pill.className = 'pill ' + (v.frozen ? 'pill-bad' : 'pill-ok');
-
-  document.getElementById('w-eth').textContent = v.eth_balance + ' ETH';
-  document.getElementById('w-usdc').textContent = '$' + v.usdc_balance;
-  document.getElementById('w-leaves').textContent = `${{v.remaining_leaves}} / ${{v.total_leaves}}`;
-  document.getElementById('w-bar').style.width = `${{Math.round(v.remaining_leaves / v.total_leaves * 100)}}%`;
-  document.getElementById('w-epoch').textContent = `Epoch #${{v.root_epoch}}`;
-  document.getElementById('w-gentime').textContent = `Block #${{v.current_block}} · tree built in ${{v.tree_gen_ms}}ms`;
-  document.getElementById('w-addr').textContent = v.vault_address;
-  document.getElementById('w-root').textContent = v.xmss_root;
-  document.getElementById('w-rec-root').textContent = v.recovery_root;
-  document.getElementById('w-freeze-hash').textContent = v.freeze_commitment;
-
-  const h = v.history || [];
-  document.getElementById('history-list').innerHTML = h.length ? h.map(item => `
-    <div style="padding:9px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-      <div><strong style="color:var(--ink)">${{esc(item.summary)}}</strong><div style="font-size:11px;">Block #${{item.block_number}} ${{item.sig_bytes !== null ? '· ' + item.sig_bytes + ' B sig' : ''}} ${{item.sign_ms !== null ? '· sign ' + item.sign_ms + 'ms / verify ' + item.verify_ms + 'ms' : ''}}</div></div>
-      <div><code>~${{(item.estimated_evm_gas || 0).toLocaleString()}} gas</code></div>
-    </div>
-  `).join('') : 'No transactions yet.';
+async function initEngine() {{
+  try {{
+    const [wasmResp, artResp] = await Promise.all([fetch('/qvault.wasm'), fetch('/api/artifacts')]);
+    const wasmBuf = await wasmResp.arrayBuffer();
+    const inst = await WebAssembly.instantiate(wasmBuf, {{}});
+    wasmExports = inst.instance.exports;
+    contractArtifacts = await artResp.json();
+    const st = document.getElementById('wasm-status');
+    st.textContent = `Browser WASM Ready (${{Math.round(wasmBuf.byteLength / 1024)}} KB)`;
+    st.className = 'pill pill-ok';
+    if (!window.ethereum) {{
+      switchMode('sandbox');
+      setGlobalStatus('No browser wallet detected — switched to Instant Sandbox (same 100% local Browser WASM crypto). Install MetaMask/Rabby anytime for Live On-Chain mode.', 'warn');
+    }}
+    logTelemetry('page_view', {{ mode: appMode }});
+  }} catch (e) {{
+    const st = document.getElementById('wasm-status');
+    st.textContent = 'WASM Load Error';
+    st.className = 'pill pill-bad';
+    setGlobalStatus(e.message, 'bad');
+  }}
 }}
 
-async function postJson(url, payload) {{
-  const res = await fetch(url, {{
+function logTelemetry(eventType, extra = {{}}) {{
+  fetch('/api/event', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify(payload)
-  }});
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Request failed');
-  return data;
+    body: JSON.stringify({{ event_type: eventType, mode: appMode, ...extra }})
+  }}).catch(() => {{}});
+}}
+
+function setGlobalStatus(msg, kind = 'ok') {{
+  const el = document.getElementById('global-status');
+  el.innerHTML = msg ? `<div class="alert alert-${{kind}}" style="margin-bottom:14px;">${{msg}}</div>` : '';
+}}
+function setFeedback(id, msg, kind = 'ok') {{
+  document.getElementById(id).innerHTML = msg ? `<div class="alert alert-${{kind}}">${{msg}}</div>` : '';
+}}
+
+function selectedChainId() {{
+  return parseInt(document.getElementById('chain-select').value, 10);
+}}
+
+function onChainChanged() {{
+  const cid = selectedChainId();
+  const c = CHAINS[cid];
+  document.getElementById('mainnet-warning').classList.toggle('hidden', !(appMode === 'onchain' && c && !c.testnet));
+}}
+
+function switchMode(mode) {{
+  appMode = mode;
+  document.getElementById('tab-onchain').classList.toggle('active', mode === 'onchain');
+  document.getElementById('tab-sandbox').classList.toggle('active', mode === 'sandbox');
+  document.getElementById('wallet-controls').classList.toggle('hidden', mode !== 'onchain');
+  document.getElementById('onchain-hint').classList.toggle('hidden', mode !== 'onchain');
+  document.getElementById('create-title').textContent =
+    mode === 'onchain' ? '1. Create & Deploy Quantum-Safe Vault' : '1. Create Local Browser-WASM Sandbox Vault';
+  document.getElementById('btn-create').textContent =
+    mode === 'onchain' ? 'Generate Keys in WASM & Deploy On-Chain' : 'Generate Local WASM Sandbox Vault';
+  onChainChanged();
+}}
+
+async function connectWallet() {{
+  if (!window.ethereum) {{
+    setGlobalStatus('No EIP-1193 wallet (MetaMask, Rabby, Coinbase Wallet) found in this browser. Use Instant Sandbox or install a wallet extension.', 'warn');
+    return;
+  }}
+  try {{
+    const accounts = await window.ethereum.request({{ method: 'eth_requestAccounts' }});
+    walletAccount = accounts[0];
+    await ensureChain(selectedChainId());
+    document.getElementById('btn-connect').textContent = walletAccount.slice(0, 6) + '…' + walletAccount.slice(-4);
+    setGlobalStatus(`Connected relayer wallet <code>${{walletAccount}}</code> on ${{CHAINS[selectedChainId()].name}}. (This wallet only pays gas — it has zero authority over your vault.)`, 'ok');
+  }} catch (e) {{
+    setGlobalStatus('Wallet connection error: ' + e.message, 'bad');
+  }}
+}}
+
+async function ensureChain(chainId) {{
+  const c = CHAINS[chainId];
+  if (!window.ethereum || !c) return;
+  const cur = await window.ethereum.request({{ method: 'eth_chainId' }});
+  if (parseInt(cur, 16) === chainId) return;
+  try {{
+    await window.ethereum.request({{ method: 'wallet_switchEthereumChain', params: [{{ chainId: c.hex }}] }});
+  }} catch (e) {{
+    if (e.code === 4902) {{
+      await window.ethereum.request({{
+        method: 'wallet_addEthereumChain',
+        params: [{{
+          chainId: c.hex,
+          chainName: c.name,
+          rpcUrls: [c.rpc],
+          nativeCurrency: {{ name: 'Ether', symbol: 'ETH', decimals: 18 }},
+          blockExplorerUrls: [c.explorer]
+        }}]
+      }});
+    }} else {{
+      throw e;
+    }}
+  }}
+}}
+
+async function waitForReceipt(txHash) {{
+  for (let i = 0; i < 90; i++) {{
+    const receipt = await window.ethereum.request({{ method: 'eth_getTransactionReceipt', params: [txHash] }});
+    if (receipt) {{
+      if (receipt.status !== '0x1') throw new Error(`On-chain transaction reverted (tx: ${{txHash}})`);
+      return receipt;
+    }}
+    await new Promise(r => setTimeout(r, 1500));
+  }}
+  throw new Error('Timed out waiting for transaction receipt');
+}}
+
+async function ethCall(to, data) {{
+  return await window.ethereum.request({{ method: 'eth_call', params: [{{ to, data }}, 'latest'] }});
+}}
+
+// === WebCrypto AES-256-GCM + PBKDF2-HMAC-SHA256 (100% compatible with Rust `qvault` CLI!) ===
+async function encryptVaultKeystore(v, passphrase) {{
+  const salt = new Uint8Array(16);
+  const nonce = new Uint8Array(12);
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(nonce);
+  const iterations = 200000;
+
+  const baseKey = await crypto.subtle.importKey('raw', textEnc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    {{ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }},
+    baseKey,
+    {{ name: 'AES-GCM', length: 256 }},
+    false,
+    ['encrypt']
+  );
+
+  const plaintext = textEnc.encode(JSON.stringify({{
+    master_seed_hex: v.master_seed_hex,
+    recovery_seed_hex: v.recovery_seed_hex,
+    freeze_secret_hex: v.freeze_secret_hex,
+  }}));
+
+  const cipherBuf = await crypto.subtle.encrypt(
+    {{ name: 'AES-GCM', iv: nonce, additionalData: textEnc.encode('QVAULT-KEYSTORE-V1'), tagLength: 128 }},
+    aesKey,
+    plaintext
+  );
+
+  return {{
+    format: 'qvault-keystore-v1',
+    vault_name: v.name,
+    chain_id: v.chain_id,
+    vault_address: v.vault_address,
+    vault_salt: v.vault_salt_hex,
+    xmss_root: v.xmss_root,
+    tree_depth: v.tree_depth,
+    root_epoch: v.root_epoch,
+    recovery_root: v.recovery_root,
+    recovery_tree_depth: v.recovery_tree_depth,
+    freeze_commitment: v.freeze_commitment,
+    next_leaf_index: v.next_leaf_index,
+    used_leaves: Array.from(v.used_leaves),
+    kdf: 'PBKDF2-HMAC-SHA256',
+    kdf_iterations: iterations,
+    salt_b64: bytesToBase64(salt),
+    nonce_b64: bytesToBase64(nonce),
+    ciphertext_b64: bytesToBase64(new Uint8Array(cipherBuf)),
+  }};
+}}
+
+async function decryptVaultKeystore(ks, passphrase) {{
+  const salt = base64ToBytes(ks.salt_b64);
+  const nonce = base64ToBytes(ks.nonce_b64);
+  const ciphertext = base64ToBytes(ks.ciphertext_b64);
+
+  const baseKey = await crypto.subtle.importKey('raw', textEnc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    {{ name: 'PBKDF2', salt, iterations: ks.kdf_iterations || 200000, hash: 'SHA-256' }},
+    baseKey,
+    {{ name: 'AES-GCM', length: 256 }},
+    false,
+    ['decrypt']
+  );
+
+  const plainBuf = await crypto.subtle.decrypt(
+    {{ name: 'AES-GCM', iv: nonce, additionalData: textEnc.encode('QVAULT-KEYSTORE-V1'), tagLength: 128 }},
+    aesKey,
+    ciphertext
+  );
+  return JSON.parse(textDec.decode(new Uint8Array(plainBuf)));
+}}
+
+function triggerJsonDownload(obj, filename) {{
+  const blob = new Blob([JSON.stringify(obj, null, 2)], {{ type: 'application/json' }});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }}
 
 async function createVault() {{
-  const btn = document.getElementById('create-btn');
-  btn.disabled = true;
   try {{
-    const data = await postJson('/api/vault/create', {{
-      name: document.getElementById('v-name').value,
-      chain_id: Number(document.getElementById('v-chain').value),
-      tree_depth: Number(document.getElementById('v-depth').value),
-      commit_threshold_eth: document.getElementById('v-thresh').value
+    const name = document.getElementById('in-name').value.trim() || 'Primary Quantum Vault';
+    const treeDepth = parseInt(document.getElementById('in-depth').value, 10);
+    const thresholdEth = document.getElementById('in-threshold').value.trim() || '0.05';
+    const thresholdWei = parseUnits(thresholdEth, 18);
+    const pass = document.getElementById('in-pass').value;
+    const chainId = appMode === 'onchain' ? selectedChainId() : 84532;
+
+    if (appMode === 'onchain') {{
+      if (pass.length < 8) {{
+        setGlobalStatus('Enter a backup passphrase (min 8 chars) so we can save your AES-256-GCM encrypted backup before deploying.', 'warn');
+        return;
+      }}
+      if (!walletAccount) await connectWallet();
+      if (!walletAccount) return;
+      await ensureChain(chainId);
+    }}
+
+    setGlobalStatus('Generating 256-bit seeds and building WOTS+-128 + XMSS Merkle trees locally in Browser WASM…', 'warn');
+    await new Promise(r => setTimeout(r, 30));
+
+    const masterSeed = randHex32();
+    const recoverySeed = randHex32();
+    const freezeSecret = randHex32();
+    const vaultSalt = randHex32();
+
+    const t0 = performance.now();
+    const built = wasmCall({{
+      op: 'build_vault',
+      chain_id: chainId,
+      tree_depth: treeDepth,
+      recovery_tree_depth: 4,
+      root_epoch: 0,
+      master_seed_hex: masterSeed,
+      recovery_seed_hex: recoverySeed,
+      freeze_secret_hex: freezeSecret,
+      vault_salt_hex: vaultSalt,
+      commit_threshold_wei: thresholdWei.toString(),
+      min_commit_delay: 1,
+      recovery_delay_seconds: appMode === 'onchain' && CHAINS[chainId]?.testnet ? 120 : 172800,
+      qvault_creation_code_hex: contractArtifacts.QVault.bytecode,
     }});
-    activeCommitSalt = null;
-    document.getElementById('commit-box').style.display = 'none';
-    document.getElementById('calldata-box').style.display = 'none';
-    renderVault(data);
-    flash(`Generated ${{data.total_leaves}}-leaf XMSS vault in ${{data.tree_gen_ms}} ms. Zero elliptic curves, zero lattices.`, 'ok');
+    const treeMs = Math.round(performance.now() - t0);
+
+    let vaultAddress = '0x' + built.xmss_root.slice(2, 42);
+    let deployTxHash = null;
+    let blockNumber = 22_000_000;
+
+    if (appMode === 'onchain') {{
+      setGlobalStatus(`XMSS tree built locally in ${{treeMs}} ms (${{built.total_leaves}} leaves). Confirm QVault deployment in your wallet…`, 'warn');
+      deployTxHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, data: built.direct_deploy_bytecode }}]
+      }});
+      setGlobalStatus(`Deploying QVault on ${{CHAINS[chainId].name}}… waiting for confirmation (tx <code>${{deployTxHash.slice(0, 14)}}…</code>)`, 'warn');
+      const receipt = await waitForReceipt(deployTxHash);
+      vaultAddress = receipt.contractAddress;
+      blockNumber = parseInt(receipt.blockNumber, 16);
+    }}
+
+    activeVault = {{
+      mode: appMode,
+      name,
+      chain_id: chainId,
+      vault_address: vaultAddress,
+      vault_salt_hex: vaultSalt,
+      master_seed_hex: masterSeed,
+      recovery_seed_hex: recoverySeed,
+      freeze_secret_hex: freezeSecret,
+      xmss_root: built.xmss_root,
+      recovery_root: built.recovery_root,
+      freeze_commitment: built.freeze_commitment,
+      tree_depth: treeDepth,
+      recovery_tree_depth: 4,
+      root_epoch: 0,
+      total_leaves: built.total_leaves,
+      next_leaf_index: 0,
+      next_recovery_leaf: 0,
+      used_leaves: new Set(),
+      frozen: false,
+      commit_threshold_wei: thresholdWei,
+      current_block: blockNumber,
+      eth_balance_wei: appMode === 'sandbox' ? 10_000_000_000_000_000_000n : 0n,
+      usdc_balance_units: appMode === 'sandbox' ? 25_000_000_000n : 0n,
+      sandbox_commits: new Map(),
+      tree_gen_ms: treeMs,
+      last_sign_ms: null,
+      passphrase: pass || null,
+      pending_recovery_after: 0,
+      history: [],
+    }};
+
+    if (deployTxHash) {{
+      activeVault.history.unshift({{
+        kind: 'deploy',
+        summary: `Deployed QVault on ${{CHAINS[chainId].name}} (${{built.total_leaves}} WOTS+-128 leaves)`,
+        tx_hash: deployTxHash,
+        block: blockNumber,
+      }});
+      const ks = await encryptVaultKeystore(activeVault, pass);
+      triggerJsonDownload(ks, `qvault-${{vaultAddress.slice(2, 10)}}.keystore.json`);
+      logTelemetry('onchain_deploy', {{ chain_id: chainId, tree_depth: treeDepth, vault_address: vaultAddress, tx_hash: deployTxHash }});
+      await syncOnChainState();
+      setGlobalStatus(`QVault deployed live at <code>${{vaultAddress}}</code>! Your encrypted backup file was downloaded automatically — keep it safe.`, 'ok');
+    }} else {{
+      logTelemetry('sandbox_create', {{ chain_id: chainId, tree_depth: treeDepth, vault_address: vaultAddress }});
+      setGlobalStatus(`Local Browser-WASM Sandbox Vault ready (${{built.total_leaves}} real WOTS+-128 leaves generated in ${{treeMs}} ms).`, 'ok');
+      renderVault();
+    }}
   }} catch (e) {{
-    flash(e.message, 'bad');
-  }} finally {{
-    btn.disabled = false;
+    setGlobalStatus('Create/Deploy failed: ' + e.message, 'bad');
   }}
 }}
 
-async function commitTx() {{
+async function importKeystore() {{
   try {{
-    const data = await postJson('/api/vault/commit', {{
-      vault_id: vaultId,
-      asset: document.getElementById('tx-asset').value,
-      to: document.getElementById('tx-to').value,
-      amount: document.getElementById('tx-amount').value
-    }});
-    activeCommitSalt = data.commit_salt;
-    document.getElementById('commit-salt-view').textContent = activeCommitSalt;
-    document.getElementById('commit-box').style.display = 'block';
-    document.getElementById('calldata-box').style.display = 'block';
-    document.getElementById('sig-meta').textContent = 'Phase 1 commitIntent — 0 sig bytes exposed';
-    document.getElementById('calldata-pre').textContent = data.calldata;
-    renderVault(data.vault);
-    flash('Phase 1 commitment mined. You can now safely reveal your WOTS+-128 signature in Step 2.', 'ok');
+    const fileInput = document.getElementById('in-import-file');
+    const pass = document.getElementById('in-import-pass').value;
+    if (!fileInput.files || !fileInput.files[0]) throw new Error('Choose a qvault-keystore-v1 .json file first');
+    if (!pass) throw new Error('Enter your keystore passphrase');
+
+    const raw = await fileInput.files[0].text();
+    const ks = JSON.parse(raw);
+    const secrets = await decryptVaultKeystore(ks, pass);
+
+    activeVault = {{
+      mode: appMode,
+      name: ks.vault_name || 'Restored Quantum Vault',
+      chain_id: ks.chain_id || selectedChainId(),
+      vault_address: ks.vault_address,
+      vault_salt_hex: ks.vault_salt,
+      master_seed_hex: secrets.master_seed_hex,
+      recovery_seed_hex: secrets.recovery_seed_hex,
+      freeze_secret_hex: secrets.freeze_secret_hex,
+      xmss_root: ks.xmss_root,
+      recovery_root: ks.recovery_root,
+      freeze_commitment: ks.freeze_commitment,
+      tree_depth: ks.tree_depth,
+      recovery_tree_depth: ks.recovery_tree_depth || 4,
+      root_epoch: ks.root_epoch || 0,
+      total_leaves: 1 << ks.tree_depth,
+      next_leaf_index: ks.next_leaf_index || 0,
+      next_recovery_leaf: 0,
+      used_leaves: new Set(ks.used_leaves || []),
+      frozen: false,
+      commit_threshold_wei: 50_000_000_000_000_000n,
+      current_block: 22_000_000,
+      eth_balance_wei: appMode === 'sandbox' ? 10_000_000_000_000_000_000n : 0n,
+      usdc_balance_units: appMode === 'sandbox' ? 25_000_000_000n : 0n,
+      sandbox_commits: new Map(),
+      tree_gen_ms: 0,
+      last_sign_ms: null,
+      passphrase: pass,
+      pending_recovery_after: 0,
+      history: [{{ kind: 'restore', summary: 'Decrypted keystore locally via WebCrypto AES-256-GCM', block: 0 }}],
+    }};
+
+    if (appMode === 'onchain') {{
+      document.getElementById('chain-select').value = String(activeVault.chain_id);
+      if (!walletAccount) await connectWallet();
+      await ensureChain(activeVault.chain_id);
+      await syncOnChainState();
+    }} else {{
+      renderVault();
+    }}
+    setGlobalStatus(`Vault <code>${{activeVault.vault_address}}</code> unlocked locally.`, 'ok');
   }} catch (e) {{
-    flash(e.message, 'bad');
+    setGlobalStatus('Unlock failed: ' + (e.message || 'Wrong passphrase or invalid keystore'), 'bad');
   }}
 }}
 
-async function executeTx() {{
+async function syncOnChainState() {{
+  if (!activeVault || activeVault.mode !== 'onchain') {{
+    renderVault();
+    return;
+  }}
   try {{
-    const data = await postJson('/api/vault/execute', {{
-      vault_id: vaultId,
-      asset: document.getElementById('tx-asset').value,
-      to: document.getElementById('tx-to').value,
-      amount: document.getElementById('tx-amount').value,
-      commit_salt: activeCommitSalt
-    }});
-    activeCommitSalt = null;
-    document.getElementById('commit-box').style.display = 'none';
-    document.getElementById('calldata-box').style.display = 'block';
-    document.getElementById('sig-meta').textContent = `Leaf #${{data.leaf_index}} burned · ${{data.sig_bytes}} bytes · ~${{data.activity.estimated_evm_gas.toLocaleString()}} EVM gas`;
-    document.getElementById('calldata-pre').textContent = data.calldata;
-    renderVault(data.vault);
-    flash(`Verified WOTS+-128 + XMSS proof (${{data.sig_bytes}} B) and burned leaf #${{data.leaf_index}}.`, 'ok');
+    const v = activeVault;
+    const reads = wasmCall({{ op: 'encode_reads', leaf_index: v.next_leaf_index, owner: v.vault_address }});
+    const chain = CHAINS[v.chain_id];
+
+    const [balHex, blkHex, rootHex, epochHex, usedHex, remHex, frozenHex, threshHex, pendingHex] = await Promise.all([
+      window.ethereum.request({{ method: 'eth_getBalance', params: [v.vault_address, 'latest'] }}),
+      window.ethereum.request({{ method: 'eth_blockNumber', params: [] }}),
+      ethCall(v.vault_address, reads.xmssRoot),
+      ethCall(v.vault_address, reads.rootEpoch),
+      ethCall(v.vault_address, reads.usedLeafCount),
+      ethCall(v.vault_address, reads.remainingLeaves),
+      ethCall(v.vault_address, reads.frozen),
+      ethCall(v.vault_address, reads.commitThresholdWei),
+      ethCall(v.vault_address, reads.pendingRecovery),
+    ]);
+
+    v.eth_balance_wei = BigInt(balHex);
+    v.current_block = parseInt(blkHex, 16);
+    v.xmss_root = rootHex;
+    v.root_epoch = Number(BigInt(epochHex));
+    const usedCount = Number(BigInt(usedHex));
+    const remaining = Number(BigInt(remHex));
+    v.total_leaves = usedCount + remaining;
+    v.frozen = BigInt(frozenHex) !== 0n;
+    v.commit_threshold_wei = BigInt(threshHex);
+
+    // Parse PendingRecovery.executeAfter (4th word in tuple)
+    if (pendingHex && pendingHex.length >= 2 + 256) {{
+      v.pending_recovery_after = Number(BigInt('0x' + pendingHex.slice(2 + 192, 2 + 256)));
+    }}
+
+    // Read USDC balance if preset exists
+    if (chain && chain.usdc && reads.erc20BalanceOf) {{
+      try {{
+        const usdcHex = await ethCall(chain.usdc, reads.erc20BalanceOf);
+        v.usdc_balance_units = usdcHex && usdcHex !== '0x' ? BigInt(usdcHex) : 0n;
+      }} catch {{
+        v.usdc_balance_units = 0n;
+      }}
+    }}
+
+    // Strictly advance next_leaf_index past ANY leaf already burned on-chain!
+    while (v.next_leaf_index < v.total_leaves) {{
+      const chk = wasmCall({{ op: 'encode_reads', leaf_index: v.next_leaf_index }});
+      const resHex = await ethCall(v.vault_address, chk.isLeafUsed);
+      if (BigInt(resHex) !== 0n) {{
+        v.used_leaves.add(v.next_leaf_index);
+        v.next_leaf_index += 1;
+      }} else {{
+        break;
+      }}
+    }}
+
+    renderVault();
   }} catch (e) {{
-    flash(e.message, 'warn');
+    setGlobalStatus('On-chain sync warning: ' + e.message, 'warn');
+    renderVault();
+  }}
+}}
+
+async function fundVaultOnChain() {{
+  if (!activeVault || activeVault.mode !== 'onchain') return;
+  try {{
+    const amt = parseUnits(document.getElementById('in-fund-eth').value, 18);
+    const txHash = await window.ethereum.request({{
+      method: 'eth_sendTransaction',
+      params: [{{ from: walletAccount, to: activeVault.vault_address, value: '0x' + amt.toString(16) }}]
+    }});
+    setGlobalStatus(`Depositing ETH… waiting for receipt (tx <code>${{txHash.slice(0, 14)}}…</code>)`, 'warn');
+    const receipt = await waitForReceipt(txHash);
+    activeVault.history.unshift({{
+      kind: 'deposit',
+      summary: `Deposited ${{formatUnits(amt, 18)}} ETH into QVault`,
+      tx_hash: txHash,
+      block: parseInt(receipt.blockNumber, 16),
+    }});
+    await syncOnChainState();
+    setGlobalStatus('Deposit confirmed on-chain!', 'ok');
+  }} catch (e) {{
+    setGlobalStatus('Deposit failed: ' + e.message, 'bad');
+  }}
+}}
+
+function onAssetChanged() {{
+  const a = document.getElementById('tx-asset').value;
+  document.getElementById('custom-token-row').classList.toggle('hidden', a !== 'CUSTOM');
+}}
+
+function resolveTransferCall() {{
+  const asset = document.getElementById('tx-asset').value;
+  const recipient = document.getElementById('tx-to').value.trim();
+  const amountStr = document.getElementById('tx-amount').value.trim();
+  if (!/^0x[0-9a-fA-F]{{40}}$/.test(recipient)) throw new Error('Invalid recipient 0x address');
+
+  if (asset === 'ETH') {{
+    const wei = parseUnits(amountStr, 18);
+    return {{ to: recipient, value_wei: wei, data_hex: '0x', label: `${{amountStr}} ETH`, asset, units: wei }};
+  }}
+  let tokenAddr, dec;
+  if (asset === 'USDC') {{
+    tokenAddr = CHAINS[activeVault.chain_id]?.usdc;
+    dec = 6;
+  }} else {{
+    tokenAddr = document.getElementById('tx-token-addr').value.trim();
+    dec = parseInt(document.getElementById('tx-token-dec').value, 10) || 18;
+    if (!/^0x[0-9a-fA-F]{{40}}$/.test(tokenAddr)) throw new Error('Invalid ERC-20 token address');
+  }}
+  const units = parseUnits(amountStr, dec);
+  const enc = wasmCall({{ op: 'encode_erc20_transfer', recipient, amount_units: units.toString() }});
+  return {{ to: tokenAddr, value_wei: 0n, data_hex: enc.data_hex, label: `${{amountStr}} ${{asset}}`, asset, units }};
+}}
+
+async function phase1Commit() {{
+  if (!activeVault) return;
+  try {{
+    const v = activeVault;
+    if (v.frozen) throw new Error('Vault is frozen');
+    const call = resolveTransferCall();
+    const commitSalt = randHex32();
+    const c = wasmCall({{
+      op: 'compute_commit',
+      chain_id: v.chain_id,
+      vault_address: v.vault_address,
+      vault_salt_hex: v.vault_salt_hex,
+      root_epoch: v.root_epoch,
+      to: call.to,
+      value_wei: call.value_wei.toString(),
+      data_hex: call.data_hex,
+      deadline: 0,
+      commit_salt_hex: commitSalt,
+    }});
+
+    document.getElementById('tx-salt').value = commitSalt;
+    showCalldata(c.commit_calldata, 'Phase 1 commitIntent · 0 signature bytes exposed · ~47,739 EVM gas');
+
+    if (v.mode === 'onchain') {{
+      setFeedback('tx-feedback', 'Confirm Phase 1 commitIntent in your wallet…', 'warn');
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: v.vault_address, data: c.commit_calldata }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      const blk = parseInt(receipt.blockNumber, 16);
+      v.history.unshift({{
+        kind: 'commit',
+        summary: `Phase 1 Commit locked in block #${{blk}} (0 sig bytes revealed)`,
+        tx_hash: txHash,
+        block: blk,
+      }});
+      logTelemetry('onchain_commit', {{ chain_id: v.chain_id, vault_address: v.vault_address, tx_hash: txHash }});
+      setFeedback('tx-feedback', `Phase 1 committed in block #${{blk}}! Wait ~2s for block #${{blk + 1}}, then click <strong>2. Sign in WASM &amp; Execute</strong>.`, 'ok');
+      await syncOnChainState();
+    }} else {{
+      v.sandbox_commits.set(c.commitment, v.current_block);
+      v.current_block += 1;
+      v.history.unshift({{
+        kind: 'commit',
+        summary: `Phase 1 Commit locked in block #${{v.current_block - 1}} (advanced to #${{v.current_block}})`,
+        block: v.current_block - 1,
+      }});
+      setFeedback('tx-feedback', 'Phase 1 Commit locked! Now click <strong>2. Sign in WASM &amp; Execute</strong>.', 'ok');
+      renderVault();
+    }}
+  }} catch (e) {{
+    setFeedback('tx-feedback', e.message, 'bad');
+  }}
+}}
+
+async function phase2Execute() {{
+  if (!activeVault) return;
+  try {{
+    const v = activeVault;
+    if (v.frozen) throw new Error('Vault is frozen — use Cold Recovery to unfreeze');
+    const call = resolveTransferCall();
+    const commitSalt = document.getElementById('tx-salt').value.trim();
+
+    if (call.value_wei >= v.commit_threshold_wei && !commitSalt) {{
+      throw new Error(`Transfers >= ${{formatUnits(v.commit_threshold_wei, 18)}} ETH require Phase 1 Commit first (stops mempool quantum front-running).`);
+    }}
+
+    if (v.mode === 'onchain') {{
+      await syncOnChainState();
+    }} else {{
+      if (call.asset === 'ETH' && call.units > v.eth_balance_wei) throw new Error('Insufficient sandbox ETH balance');
+      if (call.asset === 'USDC' && call.units > v.usdc_balance_units) throw new Error('Insufficient sandbox USDC balance');
+      if (commitSalt) {{
+        const chk = wasmCall({{
+          op: 'compute_commit',
+          chain_id: v.chain_id,
+          vault_address: v.vault_address,
+          vault_salt_hex: v.vault_salt_hex,
+          root_epoch: v.root_epoch,
+          to: call.to,
+          value_wei: call.value_wei.toString(),
+          data_hex: call.data_hex,
+          deadline: 0,
+          commit_salt_hex: commitSalt,
+        }});
+        if (!v.sandbox_commits.has(chk.commitment)) throw new Error('No matching Phase 1 commit for this exact recipient/amount/salt');
+        v.sandbox_commits.delete(chk.commitment);
+      }}
+    }}
+
+    const leafIdx = v.next_leaf_index;
+    if (leafIdx >= v.total_leaves || v.used_leaves.has(leafIdx)) {{
+      throw new Error('No unused leaves left — rotate XMSS root first');
+    }}
+
+    // Monotonically reserve leaf BEFORE signing
+    v.next_leaf_index += 1;
+    v.used_leaves.add(leafIdx);
+
+    const t0 = performance.now();
+    const signed = wasmCall({{
+      op: 'sign_execute',
+      chain_id: v.chain_id,
+      vault_address: v.vault_address,
+      vault_salt_hex: v.vault_salt_hex,
+      root_epoch: v.root_epoch,
+      tree_depth: v.tree_depth,
+      master_seed_hex: v.master_seed_hex,
+      leaf_index: leafIdx,
+      randomizer_hex: randHex32(),
+      to: call.to,
+      value_wei: call.value_wei.toString(),
+      data_hex: call.data_hex,
+      deadline: 0,
+      commit_salt_hex: commitSalt,
+    }});
+    v.last_sign_ms = Number((performance.now() - t0).toFixed(2));
+    showCalldata(signed.execute_calldata, `Leaf #${{leafIdx}} · ${{signed.sig_bytes}}B WOTS+-128+XMSS · signed in ${{v.last_sign_ms}} ms in WASM · ~122k EVM gas`);
+
+    if (v.mode === 'onchain') {{
+      setFeedback('tx-feedback', `Signed in ${{v.last_sign_ms}} ms in Browser WASM! Confirm transaction in your wallet…`, 'warn');
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: v.vault_address, data: signed.execute_calldata }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      const blk = parseInt(receipt.blockNumber, 16);
+      const gasUsed = parseInt(receipt.gasUsed, 16);
+      v.history.unshift({{
+        kind: 'execute',
+        summary: `Sent ${{call.label}} (leaf #${{leafIdx}} burned · ${{gasUsed.toLocaleString()}} actual gas used)`,
+        tx_hash: txHash,
+        block: blk,
+      }});
+      document.getElementById('tx-salt').value = '';
+      logTelemetry('onchain_execute', {{ chain_id: v.chain_id, vault_address: v.vault_address, tx_hash: txHash }});
+      await syncOnChainState();
+      setFeedback('tx-feedback', `Confirmed on-chain! Exact gas used: <strong>${{gasUsed.toLocaleString()}}</strong>.`, 'ok');
+    }} else {{
+      if (call.asset === 'ETH') v.eth_balance_wei -= call.units;
+      if (call.asset === 'USDC') v.usdc_balance_units -= call.units;
+      v.current_block += 1;
+      v.history.unshift({{
+        kind: 'execute',
+        summary: `Sent ${{call.label}} (leaf #${{leafIdx}} burned in ${{v.last_sign_ms}} ms WASM · 916B sig)`,
+        block: v.current_block,
+      }});
+      document.getElementById('tx-salt').value = '';
+      setFeedback('tx-feedback', `Signed &amp; verified in ${{v.last_sign_ms}} ms locally in Browser WASM (leaf #${{leafIdx}} burned).`, 'ok');
+      renderVault();
+    }}
+  }} catch (e) {{
+    setFeedback('tx-feedback', e.message, 'bad');
   }}
 }}
 
 async function rotateRoot() {{
+  if (!activeVault) return;
   try {{
-    const data = await postJson('/api/vault/rotate', {{ vault_id: vaultId }});
-    renderVault(data.vault);
-    flash('Rotated to a brand-new XMSS Merkle root — leaf budget reset with the same vault address.', 'ok');
-  }} catch (e) {{ flash(e.message, 'bad'); }}
+    const v = activeVault;
+    if (v.frozen) throw new Error('Vault is frozen — use Cold Recovery instead');
+    const leafIdx = v.next_leaf_index;
+    const newMasterSeed = randHex32();
+    const newFreezeSecret = randHex32();
+
+    setFeedback('sec-feedback', 'Generating fresh XMSS Merkle tree & signing rotateRoot in Browser WASM…', 'warn');
+    await new Promise(r => setTimeout(r, 30));
+
+    const rot = wasmCall({{
+      op: 'sign_rotate',
+      chain_id: v.chain_id,
+      vault_address: v.vault_address,
+      vault_salt_hex: v.vault_salt_hex,
+      root_epoch: v.root_epoch,
+      tree_depth: v.tree_depth,
+      master_seed_hex: v.master_seed_hex,
+      leaf_index: leafIdx,
+      randomizer_hex: randHex32(),
+      new_master_seed_hex: newMasterSeed,
+      new_tree_depth: v.tree_depth,
+      new_freeze_secret_hex: newFreezeSecret,
+      deadline: 0,
+    }});
+    showCalldata(rot.rotate_calldata, `rotateRoot -> Epoch #${{rot.new_root_epoch}} · ${{rot.sig_bytes}}B sig · ~112.6k EVM gas`);
+
+    if (v.mode === 'onchain') {{
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: v.vault_address, data: rot.rotate_calldata }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      v.history.unshift({{
+        kind: 'rotate',
+        summary: `Rotated XMSS root to Epoch #${{rot.new_root_epoch}} (${{parseInt(receipt.gasUsed, 16).toLocaleString()}} gas)`,
+        tx_hash: txHash,
+        block: parseInt(receipt.blockNumber, 16),
+      }});
+      logTelemetry('onchain_rotate', {{ chain_id: v.chain_id, vault_address: v.vault_address, tx_hash: txHash }});
+    }} else {{
+      v.current_block += 1;
+      v.history.unshift({{ kind: 'rotate', summary: `Rotated XMSS root to Epoch #${{rot.new_root_epoch}} (${{rot.new_total_leaves}} fresh leaves)`, block: v.current_block }});
+    }}
+
+    v.master_seed_hex = newMasterSeed;
+    v.freeze_secret_hex = newFreezeSecret;
+    v.freeze_commitment = rot.new_freeze_commitment;
+    v.xmss_root = rot.new_xmss_root;
+    v.root_epoch = rot.new_root_epoch;
+    v.next_leaf_index = 0;
+    v.used_leaves = new Set();
+
+    if (v.passphrase) {{
+      const ks = await encryptVaultKeystore(v, v.passphrase);
+      triggerJsonDownload(ks, `qvault-${{v.vault_address.slice(2, 10)}}-epoch${{v.root_epoch}}.keystore.json`);
+    }}
+    await syncOnChainState();
+    setFeedback('sec-feedback', `Rotated to Epoch #${{v.root_epoch}}! Updated encrypted backup downloaded.`, 'ok');
+  }} catch (e) {{
+    setFeedback('sec-feedback', e.message, 'bad');
+  }}
 }}
 
-async function freezeVault() {{
+async function emergencyFreeze() {{
+  if (!activeVault) return;
   try {{
-    const data = await postJson('/api/vault/freeze', {{ vault_id: vaultId }});
-    renderVault(data.vault);
-    flash('Emergency Quantum Freeze active — all outgoing transfers are blocked.', 'bad');
-  }} catch (e) {{ flash(e.message, 'bad'); }}
+    const v = activeVault;
+    const frz = wasmCall({{ op: 'encode_freeze', freeze_secret_hex: v.freeze_secret_hex }});
+    showCalldata(frz.freeze_calldata, 'emergencyFreeze(bytes32) · hash-locked panic stop · ~47.8k EVM gas');
+    if (v.mode === 'onchain') {{
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: v.vault_address, data: frz.freeze_calldata }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      v.history.unshift({{
+        kind: 'freeze',
+        summary: `Emergency Quantum Freeze confirmed (${{parseInt(receipt.gasUsed, 16).toLocaleString()}} gas)`,
+        tx_hash: txHash,
+        block: parseInt(receipt.blockNumber, 16),
+      }});
+      logTelemetry('onchain_freeze', {{ chain_id: v.chain_id, vault_address: v.vault_address, tx_hash: txHash }});
+      await syncOnChainState();
+    }} else {{
+      v.frozen = true;
+      v.current_block += 1;
+      v.history.unshift({{ kind: 'freeze', summary: 'Emergency Quantum Freeze activated — all outgoing spends blocked', block: v.current_block }});
+      renderVault();
+    }}
+    setFeedback('sec-feedback', 'Vault is FROZEN. All outgoing transfers are locked until Cold Recovery completes.', 'warn');
+  }} catch (e) {{
+    setFeedback('sec-feedback', e.message, 'bad');
+  }}
 }}
 
-async function recoverVault() {{
+async function initiateRecovery() {{
+  if (!activeVault) return;
   try {{
-    const data = await postJson('/api/vault/recover', {{ vault_id: vaultId }});
-    renderVault(data.vault);
-    flash('Cold-storage XMSS recovery completed — vault unfrozen with fresh spending keys.', 'ok');
-  }} catch (e) {{ flash(e.message, 'bad'); }}
+    const v = activeVault;
+    const newMasterSeed = randHex32();
+    const newFreezeSecret = randHex32();
+    const rec = wasmCall({{
+      op: 'sign_recovery',
+      chain_id: v.chain_id,
+      vault_address: v.vault_address,
+      vault_salt_hex: v.vault_salt_hex,
+      current_root_epoch: v.root_epoch,
+      recovery_epoch: 1000000,
+      recovery_tree_depth: v.recovery_tree_depth,
+      recovery_seed_hex: v.recovery_seed_hex,
+      recovery_leaf_index: v.next_recovery_leaf,
+      randomizer_hex: randHex32(),
+      new_master_seed_hex: newMasterSeed,
+      new_tree_depth: v.tree_depth,
+      new_freeze_secret_hex: newFreezeSecret,
+    }});
+    v.pending_recovery_secrets = {{ newMasterSeed, newFreezeSecret, rot: rec }};
+    v.next_recovery_leaf += 1;
+    showCalldata(rec.initiate_recovery_calldata, `initiateRecovery · cold XMSS leaf #${{rec.recovery_leaf_index}} · ${{rec.sig_bytes}}B`);
+
+    if (v.mode === 'onchain') {{
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: v.vault_address, data: rec.initiate_recovery_calldata }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      v.history.unshift({{
+        kind: 'recover',
+        summary: `Cold-storage XMSS recovery initiated (${{parseInt(receipt.gasUsed, 16).toLocaleString()}} gas)`,
+        tx_hash: txHash,
+        block: parseInt(receipt.blockNumber, 16),
+      }});
+      logTelemetry('onchain_recover_init', {{ chain_id: v.chain_id, vault_address: v.vault_address, tx_hash: txHash }});
+      await syncOnChainState();
+      setFeedback('sec-feedback', 'Recovery initiated! Once the timelock passes (2 min on testnet / 2 days on mainnet), click <strong>2. Finalize Recovery</strong>.', 'ok');
+    }} else {{
+      v.pending_recovery_after = Math.floor(Date.now() / 1000);
+      v.history.unshift({{ kind: 'recover', summary: 'Cold-storage XMSS recovery initiated (timelock ready in sandbox)', block: v.current_block }});
+      setFeedback('sec-feedback', 'Recovery initiated! Click <strong>2. Finalize Recovery</strong> to unfreeze.', 'ok');
+      renderVault();
+    }}
+  }} catch (e) {{
+    setFeedback('sec-feedback', e.message, 'bad');
+  }}
 }}
 
-async function exportKeystore() {{
+async function finalizeRecovery() {{
+  if (!activeVault) return;
   try {{
-    const pass = document.getElementById('ks-pass').value;
-    const ks = await postJson('/api/vault/export', {{ vault_id: vaultId, passphrase: pass }});
-    const blob = new Blob([JSON.stringify(ks, null, 2)], {{ type: 'application/json' }});
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `qvault-${{vaultId}}-encrypted.json`;
-    a.click();
-    flash('Downloaded AES-256-GCM encrypted vault backup (PBKDF2-HMAC-SHA256, 200k iterations).', 'ok');
-  }} catch (e) {{ flash(e.message, 'bad'); }}
+    const v = activeVault;
+    const finCd = v.pending_recovery_secrets
+      ? v.pending_recovery_secrets.rot.finalize_recovery_calldata
+      : wasmCall({{ op: 'encode_reads' }}).finalizeRecovery;
+    if (v.mode === 'onchain') {{
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: v.vault_address, data: finCd }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      v.history.unshift({{
+        kind: 'recover',
+        summary: `Cold recovery finalized — vault unfrozen (${{parseInt(receipt.gasUsed, 16).toLocaleString()}} gas)`,
+        tx_hash: txHash,
+        block: parseInt(receipt.blockNumber, 16),
+      }});
+      logTelemetry('onchain_recover_final', {{ chain_id: v.chain_id, vault_address: v.vault_address, tx_hash: txHash }});
+    }} else {{
+      v.frozen = false;
+      v.current_block += 1;
+      v.history.unshift({{ kind: 'recover', summary: 'Cold recovery finalized — vault unfrozen with fresh XMSS tree', block: v.current_block }});
+    }}
+    if (v.pending_recovery_secrets) {{
+      const p = v.pending_recovery_secrets;
+      v.master_seed_hex = p.newMasterSeed;
+      v.freeze_secret_hex = p.newFreezeSecret;
+      v.freeze_commitment = p.rot.new_freeze_commitment;
+      v.xmss_root = p.rot.new_xmss_root;
+      v.root_epoch = p.rot.new_root_epoch;
+      v.next_leaf_index = 0;
+      v.used_leaves = new Set();
+      v.pending_recovery_secrets = null;
+      if (v.passphrase) {{
+        const ks = await encryptVaultKeystore(v, v.passphrase);
+        triggerJsonDownload(ks, `qvault-${{v.vault_address.slice(2, 10)}}-recovered.keystore.json`);
+      }}
+    }}
+    await syncOnChainState();
+    setFeedback('sec-feedback', 'Vault recovered and unfrozen!', 'ok');
+  }} catch (e) {{
+    setFeedback('sec-feedback', e.message, 'bad');
+  }}
 }}
+
+async function downloadKeystore() {{
+  if (!activeVault) return;
+  const pass = activeVault.passphrase || prompt('Enter encryption passphrase (min 8 chars) for AES-256-GCM keystore:');
+  if (!pass || pass.length < 8) return;
+  activeVault.passphrase = pass;
+  const ks = await encryptVaultKeystore(activeVault, pass);
+  triggerJsonDownload(ks, `qvault-${{activeVault.vault_address.slice(2, 10)}}.keystore.json`);
+  logTelemetry('keystore_export', {{ chain_id: activeVault.chain_id, vault_address: activeVault.vault_address }});
+  setGlobalStatus('Encrypted AES-256-GCM keystore downloaded (100% compatible with the Rust <code>qvault</code> CLI).', 'ok');
+}}
+
+function closeVault() {{
+  activeVault = null;
+  document.getElementById('vault-panel').classList.add('hidden');
+  document.getElementById('setup-panel').classList.remove('hidden');
+}}
+
+function showCalldata(hex, meta) {{
+  document.getElementById('calldata-card').classList.remove('hidden');
+  document.getElementById('sig-meta').textContent = meta;
+  document.getElementById('sig-calldata').textContent = hex;
+}}
+
+function renderVault() {{
+  if (!activeVault) return;
+  const v = activeVault;
+  const chain = CHAINS[v.chain_id] || {{ name: `Chain #${{v.chain_id}}`, explorer: '' }};
+  document.getElementById('setup-panel').classList.add('hidden');
+  document.getElementById('vault-panel').classList.remove('hidden');
+  document.getElementById('fund-box').classList.toggle('hidden', v.mode !== 'onchain');
+  document.getElementById('btn-sync').classList.toggle('hidden', v.mode !== 'onchain');
+
+  document.getElementById('v-name').textContent = v.name;
+  const mp = document.getElementById('v-mode-pill');
+  mp.textContent = v.mode === 'onchain' ? `Live · ${{chain.name}}` : 'Local WASM Sandbox';
+  mp.className = v.mode === 'onchain' ? 'pill pill-ok' : 'pill pill-warn';
+
+  const sp = document.getElementById('v-status-pill');
+  sp.textContent = v.frozen ? 'FROZEN (Emergency Lock)' : 'Active · Zero Curve · Zero Lattice';
+  sp.className = v.frozen ? 'pill pill-bad' : 'pill pill-ok';
+
+  document.getElementById('m-eth').textContent = `${{formatUnits(v.eth_balance_wei, 18)}} ETH`;
+  document.getElementById('m-chain').textContent = chain.name;
+  document.getElementById('m-usdc').textContent = `${{formatUnits(v.usdc_balance_units, 6, 2)}} USDC`;
+  const rem = Math.max(0, v.total_leaves - v.used_leaves.size);
+  document.getElementById('m-leaves').textContent = `${{rem}} / ${{v.total_leaves}}`;
+  document.getElementById('m-epoch').textContent = `Epoch #${{v.root_epoch}} · Next leaf #${{v.next_leaf_index}}`;
+  document.getElementById('m-wasm-speed').textContent = v.last_sign_ms ? `${{v.last_sign_ms}} ms sign` : `${{v.tree_gen_ms}} ms tree`;
+
+  const addrWrap = document.getElementById('v-addr-wrap');
+  if (v.mode === 'onchain' && chain.explorer) {{
+    addrWrap.innerHTML = `<a class="mono-link" href="${{chain.explorer}}/address/${{v.vault_address}}" target="_blank" rel="noopener">${{v.vault_address}}</a>`;
+  }} else {{
+    addrWrap.innerHTML = `<code>${{v.vault_address}}</code>`;
+  }}
+  document.getElementById('v-root').textContent = v.xmss_root;
+  document.getElementById('v-rec').textContent = v.recovery_root;
+  document.getElementById('v-freeze').textContent = v.freeze_commitment;
+  document.getElementById('v-block-info').textContent = `Block #${{v.current_block}} · Commit-Reveal required >= ${{formatUnits(v.commit_threshold_wei, 18)}} ETH`;
+
+  const recInfo = document.getElementById('pending-recovery-info');
+  if (v.pending_recovery_after > 0) {{
+    const dt = new Date(v.pending_recovery_after * 1000).toLocaleString();
+    recInfo.textContent = `Pending recovery ready at: ${{dt}}`;
+  }} else {{
+    recInfo.textContent = '';
+  }}
+
+  const list = document.getElementById('activity-list');
+  if (!v.history.length) {{
+    list.innerHTML = '<div style="color:var(--muted);">No transactions yet.</div>';
+  }} else {{
+    list.innerHTML = v.history.map(item => {{
+      const txLink = item.tx_hash && chain.explorer
+        ? `<a class="mono-link" href="${{chain.explorer}}/tx/${{item.tx_hash}}" target="_blank" rel="noopener">${{item.tx_hash.slice(0, 12)}}…</a>`
+        : `<code>block #${{item.block}}</code>`;
+      return `<div class="act-item"><div class="row" style="justify-content:space-between;"><div><span class="pill pill-ok" style="margin-right:8px;">${{item.kind}}</span>${{item.summary}}</div><div>${{txLink}}</div></div></div>`;
+    }}).join('');
+  }}
+}}
+
+initEngine();
 </script>
 </body>
 </html>

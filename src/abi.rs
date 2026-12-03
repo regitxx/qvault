@@ -282,3 +282,81 @@ pub fn encode_initiate_recovery_calldata(
 pub fn encode_finalize_recovery_calldata() -> Vec<u8> {
     selector("finalizeRecovery()").to_vec()
 }
+
+/// Encode the 10-word constructor arguments for `QVault` (used for both direct deploy & CREATE2 initCode).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_qvault_constructor_args(
+    xmss_root: &[u8; 32],
+    tree_depth: u8,
+    recovery_root: &[u8; 32],
+    recovery_tree_depth: u8,
+    freeze_commitment: &[u8; 32],
+    commit_threshold_wei: u128,
+    min_commit_delay_blocks: u32,
+    recovery_delay_seconds: u64,
+    entry_point: &[u8; 20],
+    vault_salt: &[u8; 32],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(320);
+    out.extend_from_slice(xmss_root);
+    out.extend_from_slice(&u256_be_u64(tree_depth as u64));
+    out.extend_from_slice(recovery_root);
+    out.extend_from_slice(&u256_be_u64(recovery_tree_depth as u64));
+    out.extend_from_slice(freeze_commitment);
+    out.extend_from_slice(&u256_be_u128(commit_threshold_wei));
+    out.extend_from_slice(&u256_be_u64(min_commit_delay_blocks as u64));
+    out.extend_from_slice(&u256_be_u64(recovery_delay_seconds));
+    out.extend_from_slice(&addr_word(entry_point));
+    out.extend_from_slice(vault_salt);
+    out
+}
+
+/// Encode direct standalone `QVault` deployment bytecode (`creationCode || constructorArgs`).
+/// Works on ANY EVM chain (Base Sepolia, Sepolia, Base, Arbitrum, Optimism, Mainnet) with zero factory dependency.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_qvault_deploy_bytecode(
+    creation_code: &[u8],
+    xmss_root: &[u8; 32],
+    tree_depth: u8,
+    recovery_root: &[u8; 32],
+    recovery_tree_depth: u8,
+    freeze_commitment: &[u8; 32],
+    commit_threshold_wei: u128,
+    min_commit_delay_blocks: u32,
+    recovery_delay_seconds: u64,
+    entry_point: &[u8; 20],
+    vault_salt: &[u8; 32],
+) -> Vec<u8> {
+    let args = encode_qvault_constructor_args(
+        xmss_root,
+        tree_depth,
+        recovery_root,
+        recovery_tree_depth,
+        freeze_commitment,
+        commit_threshold_wei,
+        min_commit_delay_blocks,
+        recovery_delay_seconds,
+        entry_point,
+        vault_salt,
+    );
+    let mut out = Vec::with_capacity(creation_code.len() + args.len());
+    out.extend_from_slice(creation_code);
+    out.extend_from_slice(&args);
+    out
+}
+
+/// Encode `QVault.isLeafUsed(uint32)` calldata.
+pub fn encode_is_leaf_used(leaf_index: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36);
+    out.extend_from_slice(&selector("isLeafUsed(uint32)"));
+    out.extend_from_slice(&u256_be_u64(leaf_index as u64));
+    out
+}
+
+/// Encode ERC-20 `balanceOf(address)` calldata.
+pub fn encode_erc20_balance_of(owner: &[u8; 20]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36);
+    out.extend_from_slice(&selector("balanceOf(address)"));
+    out.extend_from_slice(&addr_word(owner));
+    out
+}

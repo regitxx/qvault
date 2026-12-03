@@ -6,12 +6,21 @@ on:
   pull_request:
 
 jobs:
-  rust-and-evm:
+  rust-wasm-and-evm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Build zero-server-trust Browser WASM signer
+        run: |
+          cd wasm
+          cargo build --release --locked --target wasm32-unknown-unknown
+          mkdir -p ../assets
+          cp target/wasm32-unknown-unknown/release/qvault_wasm.wasm ../assets/qvault.wasm
 
       - name: Run Rust unit & integration tests
         run: cargo test --locked
@@ -26,8 +35,9 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Compile Solidity 0.8.28 contracts & run 11-check real EVM verification (Cancun + Prague)
+      - name: Compile Solidity 0.8.28 & run Native + Browser WASM real EVM verification (Cancun + Prague)
         working-directory: evm-verify
         run: |
           npm install --no-audit --no-fund --no-package-lock
-          npm run verify
+          node verify.mjs
+          node verify-wasm.mjs

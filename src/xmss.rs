@@ -56,29 +56,39 @@ impl XmssTree {
         let num_leaves = 1usize << depth;
         let mut leaves = vec![[0u8; 32]; num_leaves];
 
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(16)
-            .min(num_leaves);
-
-        if threads <= 1 || num_leaves <= 16 {
+        #[cfg(target_arch = "wasm32")]
+        {
             for (idx, slot) in leaves.iter_mut().enumerate() {
                 *slot = compute_leaf_commitment(master_seed, &domain, idx as u32);
             }
-        } else {
-            let chunk_size = num_leaves.div_ceil(threads);
-            std::thread::scope(|s| {
-                for (chunk_idx, chunk) in leaves.chunks_mut(chunk_size).enumerate() {
-                    let base = chunk_idx * chunk_size;
-                    s.spawn(move || {
-                        for (offset, slot) in chunk.iter_mut().enumerate() {
-                            let leaf_idx = (base + offset) as u32;
-                            *slot = compute_leaf_commitment(master_seed, &domain, leaf_idx);
-                        }
-                    });
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .min(16)
+                .min(num_leaves);
+
+            if threads <= 1 || num_leaves <= 16 {
+                for (idx, slot) in leaves.iter_mut().enumerate() {
+                    *slot = compute_leaf_commitment(master_seed, &domain, idx as u32);
                 }
-            });
+            } else {
+                let chunk_size = num_leaves.div_ceil(threads);
+                std::thread::scope(|s| {
+                    for (chunk_idx, chunk) in leaves.chunks_mut(chunk_size).enumerate() {
+                        let base = chunk_idx * chunk_size;
+                        s.spawn(move || {
+                            for (offset, slot) in chunk.iter_mut().enumerate() {
+                                let leaf_idx = (base + offset) as u32;
+                                *slot = compute_leaf_commitment(master_seed, &domain, leaf_idx);
+                            }
+                        });
+                    }
+                });
+            }
         }
 
         let mut levels = Vec::with_capacity(depth as usize + 1);
