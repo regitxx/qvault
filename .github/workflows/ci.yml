@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-and-evm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit & integration tests
+        run: cargo test --locked
+
+      - name: Build release binary & EVM vector generator
+        run: cargo build --release --locked --all-targets
+
+      - name: Run Rust WOTS+-128 + XMSS benchmark
+        run: ./target/release/qvault bench --depth 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compile Solidity 0.8.28 contracts & run 11-check real EVM verification (Cancun + Prague)
+        working-directory: evm-verify
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npm run verify

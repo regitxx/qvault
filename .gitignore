@@ -1,0 +1,7 @@
+/target
+/evm-verify/node_modules
+/evm-verify/package-lock.json
+*.tmp
+*.keystore.json
+qvault-keystore.json
+.DS_Store

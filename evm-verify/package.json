@@ -1,0 +1,17 @@
+{
+  "name": "qvault-evm-verify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "node verify.mjs"
+  },
+  "dependencies": {
+    "solc": "0.8.28",
+    "@ethereumjs/vm": "latest",
+    "@ethereumjs/tx": "latest",
+    "@ethereumjs/block": "latest",
+    "@ethereumjs/common": "latest",
+    "@ethereumjs/util": "latest"
+  }
+}

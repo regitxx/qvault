@@ -1,0 +1,21 @@
+[package]
+name = "qvault"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault — Compact WOTS+-128 + XMSS Smart Account, Commit-Reveal Anti-Frontrunning, Encrypted Keystore, CLI & Minimal Web UI"
+repository = "https://github.com/regitxx/qvault"
+license = "AGPL-3.0-or-later"
+keywords = ["post-quantum", "wallet", "vault", "xmss", "wots", "ethereum"]
+categories = ["cryptography", "command-line-utilities"]
+
+[dependencies]
+base64 = "0.22"
+ring = "0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
