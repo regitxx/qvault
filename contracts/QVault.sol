@@ -40,6 +40,19 @@ contract QVault {
         uint64 executeAfter;
     }
 
+    /// @notice Canonical ERC-4337 v0.7 PackedUserOperation (compatible with EntryPoint v0.7 & all bundlers/paymasters).
+    struct PackedUserOperation {
+        address sender;
+        uint256 nonce;
+        bytes initCode;
+        bytes callData;
+        bytes32 accountGasLimits;
+        uint256 preVerificationGas;
+        bytes32 gasFees;
+        bytes paymasterAndData;
+        bytes signature;
+    }
+
     // Active spending XMSS state
     bytes32 public xmssRoot;
     uint8 public treeDepth;
@@ -437,7 +450,63 @@ contract QVault {
         return recovered == xmssRoot;
     }
 
-    /// @notice ERC-4337 EntryPoint validation hook (returns 0 on valid PQ UserOp signature, 1 on failure).
+    /// @notice Canonical ERC-4337 v0.7 EntryPoint validation hook (`IAccount.validateUserOp`).
+    ///         Enables gasless / USDC-sponsored post-quantum transactions via any ERC-4337 bundler & paymaster
+    ///         (Pimlico, Alchemy, Coinbase Paymaster, Biconomy) with ZERO classical ECDSA wallet needed.
+    ///         `userOp.signature` is `abi.encode(PQSignature)`.
+    function validateUserOp(
+        PackedUserOperation calldata userOp,
+        bytes32 userOpHash,
+        uint256 missingAccountFunds
+    ) external returns (uint256 validationData) {
+        if (entryPoint == address(0) || msg.sender != entryPoint) revert OnlyEntryPoint();
+        if (frozen) return 1;
+
+        PQSignature memory sig = abi.decode(userOp.signature, (PQSignature));
+        if (isLeafUsed(sig.leafIndex)) return 1;
+
+        bool valid;
+        try this.verifyView(userOpHash, sig) returns (bool ok) {
+            valid = ok;
+        } catch {
+            valid = false;
+        }
+        if (!valid) return 1;
+
+        _burnSpendingLeaf(sig.leafIndex);
+
+        if (missingAccountFunds > 0) {
+            assembly {
+                pop(call(gas(), caller(), missingAccountFunds, 0, 0, 0, 0))
+            }
+        }
+        return 0;
+    }
+
+    /// @notice Execute a single call from the verified ERC-4337 EntryPoint after `validateUserOp` succeeded.
+    function executeFromEntryPoint(
+        address to,
+        uint256 value,
+        bytes calldata data
+    ) external returns (bytes memory result) {
+        if (entryPoint == address(0) || msg.sender != entryPoint) revert OnlyEntryPoint();
+        if (frozen) revert VaultIsFrozen();
+        (bool ok, bytes memory ret) = to.call{value: value}(data);
+        if (!ok) revert ExecutionFailed(0, ret);
+        return ret;
+    }
+
+    /// @notice Execute a batch of calls atomically from the verified ERC-4337 EntryPoint.
+    function executeBatchFromEntryPoint(Call[] calldata calls) external {
+        if (entryPoint == address(0) || msg.sender != entryPoint) revert OnlyEntryPoint();
+        if (frozen) revert VaultIsFrozen();
+        for (uint256 i = 0; i < calls.length; ++i) {
+            (bool ok, bytes memory ret) = calls[i].to.call{value: calls[i].value}(calls[i].data);
+            if (!ok) revert ExecutionFailed(i, ret);
+        }
+    }
+
+    /// @notice Direct typed ERC-4337 helper (returns 0 on valid PQ UserOp signature, 1 on failure).
     function validatePQUserOp(
         bytes32 userOpHash,
         PQSignature calldata sig,

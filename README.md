@@ -4,8 +4,9 @@
 
 QVault protects existing **ETH, USDC, and ERC-20** assets today using **pure hash-based cryptography** (`WOTS+-128 + XMSS` over native EVM `keccak256`) — with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
 
-- **Pure signature verification:** **55,235 gas** (`verifyView` at `depth=10` / 1,024 leaves) — **65× cheaper** than pure-Solidity Falcon-512 (~3.6M gas)
-- **Full end-to-end Commit-Reveal ETH spend:** **122,221 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)
+- **Pure signature verification:** **47,795 gas** (`verifyView` at `depth=10` / 1,024 leaves) — **~75× cheaper** than pure-Solidity Falcon-512 (~3.6M gas)
+- **Full end-to-end Commit-Reveal ETH spend:** **120,273 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)
+- **Canonical ERC-4337 v0.7 Account Abstraction:** Built-in `IAccount.validateUserOp` (120,532 gas) for gasless / USDC-sponsored paymasters (Pimlico, Alchemy, Coinbase Paymaster) + atomic `executeBatch` (135,343 gas for ETH + USDC)
 - **Compact signature payload:** **916 bytes** (`560B` WOTS+-128 + `32B` randomizer + `320B` Merkle proof + `4B` leaf index)
 - **Zero-server-trust Browser WASM signer (`qvault.wasm`):** **300 ms** 1,024-leaf tree gen, **0.58 ms** sign locally in Chrome/Safari/Firefox — private keys never leave your browser
 - **Live On-Chain + Instant Sandbox:** Deploy and operate real vaults on **Base Sepolia, Ethereum Sepolia, Base, Arbitrum, Optimism, and Ethereum Mainnet** via MetaMask/Rabby (relayer EOA pays gas only, zero custody authority), with WebCrypto AES-256-GCM backups 100% interoperable with the Rust CLI
@@ -34,21 +35,23 @@ Verified on real `solc 0.8.28` (`optimizer: 200 runs`, 0 warnings) bytecode runn
 
 | Operation | Cancun Gas | Prague (EIP-7623) Gas | Notes |
 | --- | ---: | ---: | --- |
-| **Pure WOTS+-128 + XMSS Verify (`verifyView`)** | **55,235** | **55,235** | **65× cheaper than Solidity Falcon-512 (~3.6M gas)** |
-| **EIP-1271 `isValidSignature`** | **68,505** | **68,505** | Read-only PQ smart-wallet signature validation |
+| **Pure WOTS+-128 + XMSS Verify (`verifyView`)** | **47,795** | **47,795** | **~75× cheaper than Solidity Falcon-512 (~3.6M gas)** |
+| **EIP-1271 `isValidSignature`** | **61,099** | **61,099** | Read-only PQ smart-wallet signature validation |
 | **Phase 1 `commitIntent`** | **47,739** | **47,739** | 0 signature bytes revealed in mempool |
-| **Phase 2 Commit-Reveal `execute` (ETH)** | **122,221** | **122,221** | Total tx gas (21k base + calldata + verify + burn + ETH transfer) |
-| **Direct `execute` (first leaf, existing recipient)** | **132,011** | **132,011** | Includes 20k cold `usedLeafBitmap` SSTORE (leaves 1..255 save ~17k) |
-| **XMSS Root Rotation (`rotateRoot`)** | **112,679** | **112,679** | Resets 1,024 fresh leaves at same vault address |
+| **Phase 2 Commit-Reveal `execute` (ETH)** | **120,273** | **120,273** | Total tx gas (21k base + calldata + verify + burn + ETH transfer) |
+| **Real ERC-20 Transfer (`execute` → USDC)** | **137,092** | **137,092** | Total tx gas for PQ-signed ERC-20 transfer |
+| **Atomic Multi-Call (`executeBatch`: ETH + USDC)** | **135,343** | **135,343** | Multiple calls in ONE single 916-byte PQ signature |
+| **ERC-4337 v0.7 `IAccount.validateUserOp`** | **120,532** | **120,532** | Gasless / USDC-sponsored paymaster compatibility (zero EOA needed) |
+| **XMSS Root Rotation (`rotateRoot`)** | **108,981** | **108,981** | Resets 1,024 fresh leaves at same vault address |
 | **Emergency Quantum Freeze (`emergencyFreeze`)** | **47,874** | **47,874** | Hash-locked panic switch, 0 XMSS leaves spent |
-| **Cold Recovery (`initiateRecovery` / `finalizeRecovery`)** | **201,462 / 52,600** | **201,462 / 52,600** | Separate offline recovery XMSS tree + timelock |
+| **Cold Recovery (`initiateRecovery` / `finalizeRecovery`)** | **199,614 / 52,600** | **199,614 / 52,600** | Separate offline recovery XMSS tree + timelock |
 
-Reproduce all 11 cross-language Solidity + Rust EVM tests yourself:
+Reproduce all **14/14** cross-language Solidity + Rust + Browser WASM EVM tests yourself:
 
 ```bash
 cargo test
 cargo build --release --all-targets
-cd evm-verify && npm install && npm run verify
+cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
 ```
 
 ---

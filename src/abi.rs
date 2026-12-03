@@ -360,3 +360,151 @@ pub fn encode_erc20_balance_of(owner: &[u8; 20]) -> Vec<u8> {
     out.extend_from_slice(&addr_word(owner));
     out
 }
+
+/// Single call inside `QVault.executeBatch(Call[], ...)`.
+#[derive(Debug, Clone)]
+pub struct BatchCall {
+    pub to: [u8; 20],
+    pub value_wei: u128,
+    pub data: Vec<u8>,
+}
+
+fn encode_single_call_tuple(c: &BatchCall) -> Vec<u8> {
+    let data_padded = c.data.len().div_ceil(32) * 32;
+    let mut out = Vec::with_capacity(96 + 32 + data_padded);
+    out.extend_from_slice(&addr_word(&c.to));
+    out.extend_from_slice(&u256_be_u128(c.value_wei));
+    out.extend_from_slice(&u256_be_u64(96));
+    out.extend_from_slice(&u256_be_u64(c.data.len() as u64));
+    out.extend_from_slice(&c.data);
+    out.resize(96 + 32 + data_padded, 0);
+    out
+}
+
+/// Encode `Call[]` array payload (length + relative offsets + tuple bodies).
+pub fn encode_calls_array_body(calls: &[BatchCall]) -> Vec<u8> {
+    let encoded_items: Vec<Vec<u8>> = calls.iter().map(encode_single_call_tuple).collect();
+    let mut out = Vec::new();
+    out.extend_from_slice(&u256_be_u64(calls.len() as u64));
+    let mut offset = calls.len() * 32;
+    for item in &encoded_items {
+        out.extend_from_slice(&u256_be_u64(offset as u64));
+        offset += item.len();
+    }
+    for item in encoded_items {
+        out.extend_from_slice(&item);
+    }
+    out
+}
+
+/// Canonical `QVault.hashBatchIntent(Call[], uint64)` — matches Solidity `abi.encode(calls)` bit-for-bit.
+pub fn hash_batch_intent(domain: &VaultDomain, calls: &[BatchCall], deadline: u64) -> [u8; 32] {
+    let body = encode_calls_array_body(calls);
+    let mut abi_encoded = Vec::with_capacity(32 + body.len());
+    abi_encoded.extend_from_slice(&u256_be_u64(32));
+    abi_encoded.extend_from_slice(&body);
+    let calls_hash = keccak256(&abi_encoded);
+    keccak256_concat(&[
+        b"QVAULT-BATCH-V1",
+        &domain.chain_id_u256_be(),
+        &domain.vault_address,
+        &domain.root_epoch.to_be_bytes(),
+        &calls_hash,
+        &deadline.to_be_bytes(),
+    ])
+}
+
+/// Encode `QVault.executeBatch((address,uint256,bytes)[],uint64,bytes32,(uint32,bytes32,bytes,bytes32[]))` calldata.
+pub fn encode_execute_batch_calldata(
+    calls: &[BatchCall],
+    deadline: u64,
+    commit_salt: &[u8; 32],
+    sig: &XmssSignature,
+) -> Vec<u8> {
+    let sel = selector(
+        "executeBatch((address,uint256,bytes)[],uint64,bytes32,(uint32,bytes32,bytes,bytes32[]))",
+    );
+    let calls_body = encode_calls_array_body(calls);
+    let sig_encoded = encode_pq_signature_tuple(sig);
+
+    // 4 head slots = 128 bytes:
+    //   0: offset to calls (= 128)
+    //   1: deadline
+    //   2: commitSalt
+    //   3: offset to sig (= 128 + calls_body.len())
+    let sig_offset = 128 + calls_body.len();
+    let mut out = Vec::with_capacity(4 + sig_offset + sig_encoded.len());
+    out.extend_from_slice(&sel);
+    out.extend_from_slice(&u256_be_u64(128));
+    out.extend_from_slice(&u256_be_u64(deadline));
+    out.extend_from_slice(commit_salt);
+    out.extend_from_slice(&u256_be_u64(sig_offset as u64));
+    out.extend_from_slice(&calls_body);
+    out.extend_from_slice(&sig_encoded);
+    out
+}
+
+/// Encode canonical ERC-4337 v0.7 `validateUserOp(PackedUserOperation,bytes32,uint256)` calldata.
+pub fn encode_validate_user_op_calldata(
+    sender: &[u8; 20],
+    nonce: u64,
+    call_data: &[u8],
+    user_op_hash: &[u8; 32],
+    missing_account_funds: u128,
+    sig: &XmssSignature,
+) -> Vec<u8> {
+    let sel = selector(
+        "validateUserOp((address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes),bytes32,uint256)",
+    );
+    let sig_bytes = encode_abi_pq_signature(sig);
+
+    // Encode PackedUserOperation dynamic tuple (9 fields => 9 * 32 = 288 head bytes):
+    //   0: sender
+    //   1: nonce
+    //   2: offset to initCode (empty bytes)
+    //   3: offset to callData
+    //   4: accountGasLimits (bytes32)
+    //   5: preVerificationGas (uint256)
+    //   6: gasFees (bytes32)
+    //   7: offset to paymasterAndData (empty bytes)
+    //   8: offset to signature (`abi.encode(PQSignature)`)
+    let cd_padded = call_data.len().div_ceil(32) * 32;
+    let sig_padded = sig_bytes.len().div_ceil(32) * 32;
+    let off_init = 288usize;
+    let off_cd = off_init + 32; // empty initCode = 32 bytes length word
+    let off_pm = off_cd + 32 + cd_padded;
+    let off_sig = off_pm + 32; // empty paymasterAndData = 32 bytes length word
+
+    let mut uop = Vec::with_capacity(off_sig + 32 + sig_padded);
+    uop.extend_from_slice(&addr_word(sender));
+    uop.extend_from_slice(&u256_be_u64(nonce));
+    uop.extend_from_slice(&u256_be_u64(off_init as u64));
+    uop.extend_from_slice(&u256_be_u64(off_cd as u64));
+    uop.extend_from_slice(&[0u8; 32]); // accountGasLimits
+    uop.extend_from_slice(&u256_be_u64(50_000)); // preVerificationGas
+    uop.extend_from_slice(&[0u8; 32]); // gasFees
+    uop.extend_from_slice(&u256_be_u64(off_pm as u64));
+    uop.extend_from_slice(&u256_be_u64(off_sig as u64));
+
+    // initCode (0 len)
+    uop.extend_from_slice(&u256_be_u64(0));
+    // callData
+    uop.extend_from_slice(&u256_be_u64(call_data.len() as u64));
+    uop.extend_from_slice(call_data);
+    uop.resize(off_pm, 0);
+    // paymasterAndData (0 len)
+    uop.extend_from_slice(&u256_be_u64(0));
+    // signature
+    uop.extend_from_slice(&u256_be_u64(sig_bytes.len() as u64));
+    uop.extend_from_slice(&sig_bytes);
+    uop.resize(off_sig + 32 + sig_padded, 0);
+
+    // Outer 3 head slots (96 bytes): offset to userOp (= 96), userOpHash, missingAccountFunds
+    let mut out = Vec::with_capacity(4 + 96 + uop.len());
+    out.extend_from_slice(&sel);
+    out.extend_from_slice(&u256_be_u64(96));
+    out.extend_from_slice(user_op_hash);
+    out.extend_from_slice(&u256_be_u128(missing_account_funds));
+    out.extend_from_slice(&uop);
+    out
+}

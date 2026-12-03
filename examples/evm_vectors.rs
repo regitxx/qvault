@@ -2,11 +2,13 @@ use std::env;
 use std::time::Instant;
 
 use qvault::abi::{
-    addr_word, compute_freeze_commitment, compute_intent_commitment, encode_abi_pq_signature,
-    encode_commit_intent, encode_emergency_freeze, encode_execute_calldata,
-    encode_finalize_recovery_calldata, encode_initiate_recovery_calldata,
-    encode_pq_signature_tuple, encode_rotate_root_calldata, hash_execute_intent,
-    hash_recovery_action, hash_rotate_action, selector, u256_be_u128, u256_be_u64,
+    BatchCall, addr_word, compute_freeze_commitment, compute_intent_commitment,
+    encode_abi_pq_signature, encode_commit_intent, encode_emergency_freeze,
+    encode_erc20_balance_of, encode_erc20_transfer, encode_execute_batch_calldata,
+    encode_execute_calldata, encode_finalize_recovery_calldata, encode_initiate_recovery_calldata,
+    encode_pq_signature_tuple, encode_rotate_root_calldata, encode_validate_user_op_calldata,
+    hash_batch_intent, hash_execute_intent, hash_recovery_action, hash_rotate_action, selector,
+    u256_be_u128, u256_be_u64,
 };
 use qvault::keccak::{keccak256, parse_address, parse_bytes32, to_hex};
 use qvault::wots::VaultDomain;
@@ -63,7 +65,9 @@ fn main() {
         let commit_threshold: u128 = 500_000_000_000_000_000;
         let min_commit_delay: u64 = 1;
         let recovery_delay: u64 = 2 * 24 * 3600;
-        let zero_addr = [0u8; 20];
+        let entry_point = arg_val(&args, "--entry-point")
+            .map(|s| parse_address(&s).expect("valid --entry-point"))
+            .unwrap_or([0u8; 20]);
 
         let encode_factory_call = |sig: &str| -> Vec<u8> {
             let mut out = Vec::with_capacity(4 + 320);
@@ -76,7 +80,7 @@ fn main() {
             out.extend_from_slice(&u256_be_u128(commit_threshold));
             out.extend_from_slice(&u256_be_u64(min_commit_delay));
             out.extend_from_slice(&u256_be_u64(recovery_delay));
-            out.extend_from_slice(&addr_word(&zero_addr));
+            out.extend_from_slice(&addr_word(&entry_point));
             out.extend_from_slice(&vault_salt);
             out
         };
@@ -233,6 +237,52 @@ fn main() {
     let post_recovery_exec_cd =
         encode_execute_calldata(&recipient, val_ep2, &[], 0, &[0u8; 32], &sig_ep2);
 
+    // 10. Real ERC-20 transfer (500 USDC) on Epoch #2 (leaf #1)
+    let usdc_addr = arg_val(&args, "--usdc")
+        .map(|s| parse_address(&s).expect("valid --usdc"))
+        .unwrap_or([0xEEu8; 20]);
+    let usdc_500_data = encode_erc20_transfer(&recipient, 500_000_000);
+    let ih_erc20 = hash_execute_intent(&tree2.domain, &usdc_addr, 0, &usdc_500_data, 0);
+    let sig_erc20 = tree2.sign(&master_seed_2, 1, [0xD1u8; 32], &ih_erc20).unwrap();
+    let erc20_exec_cd =
+        encode_execute_calldata(&usdc_addr, 0, &usdc_500_data, 0, &[0u8; 32], &sig_erc20);
+
+    // 11. Atomic Multi-Call executeBatch (0.03 ETH + 250 USDC in 1 PQ signature, Epoch #2, leaf #2)
+    let batch_calls = vec![
+        BatchCall {
+            to: recipient,
+            value_wei: 30_000_000_000_000_000,
+            data: Vec::new(),
+        },
+        BatchCall {
+            to: usdc_addr,
+            value_wei: 0,
+            data: encode_erc20_transfer(&recipient, 250_000_000),
+        },
+    ];
+    let ih_batch = hash_batch_intent(&tree2.domain, &batch_calls, 0);
+    let sig_batch = tree2.sign(&master_seed_2, 2, [0xD2u8; 32], &ih_batch).unwrap();
+    let batch_exec_cd = encode_execute_batch_calldata(&batch_calls, 0, &[0u8; 32], &sig_batch);
+
+    // 12. Canonical ERC-4337 v0.7 validateUserOp + executeFromEntryPoint (Epoch #2, leaf #3)
+    let mut exec_from_ep_cd = Vec::new();
+    exec_from_ep_cd.extend_from_slice(&selector("executeFromEntryPoint(address,uint256,bytes)"));
+    exec_from_ep_cd.extend_from_slice(&addr_word(&recipient));
+    exec_from_ep_cd.extend_from_slice(&u256_be_u128(10_000_000_000_000_000)); // 0.01 ETH
+    exec_from_ep_cd.extend_from_slice(&u256_be_u64(96));
+    exec_from_ep_cd.extend_from_slice(&u256_be_u64(0));
+
+    let user_op_hash = keccak256(b"QVault ERC-4337 v0.7 PackedUserOperation");
+    let sig_4337 = tree2.sign(&master_seed_2, 3, [0xD3u8; 32], &user_op_hash).unwrap();
+    let validate_uop_cd = encode_validate_user_op_calldata(
+        &vault_addr,
+        0,
+        &exec_from_ep_cd,
+        &user_op_hash,
+        1_000_000_000_000_000, // 0.001 ETH EntryPoint prefund
+        &sig_4337,
+    );
+
     let out = json!({
         "vault": to_hex(&vault_addr),
         "recipient": to_hex(&recipient),
@@ -254,7 +304,12 @@ fn main() {
         "frozen_blocked_exec_calldata": to_hex(&frozen_blocked_cd),
         "initiate_recovery_calldata": to_hex(&initiate_recovery_cd),
         "finalize_recovery_calldata": to_hex(&finalize_recovery_cd),
-        "post_recovery_exec_calldata": to_hex(&post_recovery_exec_cd)
+        "post_recovery_exec_calldata": to_hex(&post_recovery_exec_cd),
+        "erc20_exec_calldata": to_hex(&erc20_exec_cd),
+        "batch_exec_calldata": to_hex(&batch_exec_cd),
+        "validate_user_op_calldata": to_hex(&validate_uop_cd),
+        "execute_from_ep_calldata": to_hex(&exec_from_ep_cd),
+        "usdc_balance_of_recipient": to_hex(&encode_erc20_balance_of(&recipient))
     });
     println!("{}", serde_json::to_string(&out).unwrap());
 }

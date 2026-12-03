@@ -534,6 +534,7 @@ pub fn render_web_ui() -> String {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>QVault — Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2318181b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='18' fill='%23ffffff'%3EQ%3C/text%3E%3C/svg%3E" />
 <meta name="description" content="Self-custodial post-quantum smart vault for ETH and ERC-20. Pure Keccak-256 WOTS+-128 + XMSS (55,235 verify gas — 65x cheaper than Falcon-512). Local Browser WASM signing." />
 <meta property="og:title" content="QVault — Post-Quantum Crypto Vault for Ethereum & L2s" />
 <meta property="og:description" content="Zero elliptic curves. Zero lattice assumptions. Pure hash-based WOTS+-128 + XMSS smart vault running in Browser WASM & EVM at 55,235 verify gas." />
@@ -672,7 +673,7 @@ pub fn render_web_ui() -> String {
       <button id="tab-sandbox" class="mode-tab" onclick="switchMode('sandbox')">Instant Sandbox (No Wallet)</button>
     </div>
     <div id="wallet-controls" class="row">
-      <select id="chain-select" style="width:auto;padding:7px 10px;" onchange="onChainChanged()">
+      <select id="chain-select" aria-label="Target EVM network" style="width:auto;padding:7px 10px;" onchange="onChainChanged()">
         <option value="84532" selected>Base Sepolia (Testnet — Recommended)</option>
         <option value="11155111">Ethereum Sepolia (Testnet)</option>
         <option value="8453">Base Mainnet</option>
@@ -692,15 +693,15 @@ pub fn render_web_ui() -> String {
 
   <!-- SETUP PANEL -->
   <div id="setup-panel" class="grid-2">
-    <div class="card">
+    <form class="card" onsubmit="return false">
       <div class="section-title" id="create-title">1. Create &amp; Deploy Quantum-Safe Vault</div>
       <div class="grid-2" style="margin-bottom:12px;">
         <div>
-          <label class="fld">Vault Name</label>
+          <label class="fld" for="in-name">Vault Name</label>
           <input id="in-name" value="Primary Quantum Vault" />
         </div>
         <div>
-          <label class="fld">XMSS Key Tree Depth</label>
+          <label class="fld" for="in-depth">XMSS Key Tree Depth</label>
           <select id="in-depth">
             <option value="6">Depth 6 (64 one-time txs — ultra-fast)</option>
             <option value="8">Depth 8 (256 one-time txs)</option>
@@ -710,38 +711,38 @@ pub fn render_web_ui() -> String {
       </div>
       <div class="grid-2" style="margin-bottom:12px;">
         <div>
-          <label class="fld">Commit-Reveal Threshold (ETH)</label>
+          <label class="fld" for="in-threshold">Commit-Reveal Threshold (ETH)</label>
           <input id="in-threshold" value="0.05" />
         </div>
         <div>
-          <label class="fld">Backup Passphrase (AES-256-GCM)</label>
-          <input id="in-pass" type="password" placeholder="min 8 chars — encrypts local backup" />
+          <label class="fld" for="in-pass">Backup Passphrase (AES-256-GCM)</label>
+          <input id="in-pass" type="password" autocomplete="new-password" placeholder="min 8 chars — encrypts local backup" />
         </div>
       </div>
       <div class="row">
-        <button id="btn-create" class="primary" onclick="createVault()">Generate Keys in WASM &amp; Deploy Vault</button>
+        <button type="button" id="btn-create" class="primary" onclick="createVault()">Generate Keys in WASM &amp; Deploy Vault</button>
       </div>
       <div id="onchain-hint" style="font-size:12px;color:var(--muted);margin-top:10px;">
         Your connected wallet only pays gas to broadcast transactions — it holds <strong>zero spending power</strong> over your vault. Need free Base Sepolia ETH?
         <a href="https://portal.cdp.coinbase.com/products/faucet" target="_blank" rel="noopener" style="color:var(--ink);">Base Sepolia Faucet</a>.
       </div>
-    </div>
+    </form>
 
-    <div class="card">
+    <form class="card" onsubmit="return false">
       <div class="section-title">2. Restore Existing Encrypted Vault Backup</div>
       <p style="font-size:13px;color:var(--muted);margin:0 0 12px;">
         Load a <code>qvault-keystore-v1</code> JSON exported from this browser or from the Rust <code>qvault</code> CLI. Decrypts 100% locally via WebCrypto and syncs burned leaves from on-chain state.
       </p>
       <div style="margin-bottom:10px;">
-        <label class="fld">Keystore File (.json)</label>
+        <label class="fld" for="in-import-file">Keystore File (.json)</label>
         <input id="in-import-file" type="file" accept=".json,application/json" />
       </div>
       <div style="margin-bottom:12px;">
-        <label class="fld">Keystore Passphrase</label>
-        <input id="in-import-pass" type="password" placeholder="Enter passphrase to unlock locally" />
+        <label class="fld" for="in-import-pass">Keystore Passphrase</label>
+        <input id="in-import-pass" type="password" autocomplete="current-password" placeholder="Enter passphrase to unlock locally" />
       </div>
-      <button class="secondary" onclick="importKeystore()">Unlock Locally &amp; Sync On-Chain</button>
-    </div>
+      <button type="button" class="secondary" onclick="importKeystore()">Unlock Locally &amp; Sync On-Chain</button>
+    </form>
   </div>
 
   <!-- ACTIVE VAULT DASHBOARD -->
@@ -793,7 +794,7 @@ pub fn render_web_ui() -> String {
       </div>
 
       <div id="fund-box" class="row" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
-        <span style="font-size:13px;color:var(--muted);">Fund vault from connected wallet:</span>
+        <label for="in-fund-eth" style="font-size:13px;color:var(--muted);">Fund vault from connected wallet:</label>
         <input id="in-fund-eth" value="0.01" style="width:110px;" />
         <button class="secondary" onclick="fundVaultOnChain()">Deposit ETH</button>
       </div>
@@ -805,7 +806,7 @@ pub fn render_web_ui() -> String {
         <div class="section-title">Quantum-Safe Transfer (ETH / ERC-20)</div>
         <div class="grid-2" style="margin-bottom:10px;">
           <div>
-            <label class="fld">Asset</label>
+            <label class="fld" for="tx-asset">Asset</label>
             <select id="tx-asset" onchange="onAssetChanged()">
               <option value="ETH">ETH (Native)</option>
               <option value="USDC">USDC (Chain Preset)</option>
@@ -813,26 +814,26 @@ pub fn render_web_ui() -> String {
             </select>
           </div>
           <div>
-            <label class="fld">Amount</label>
+            <label class="fld" for="tx-amount">Amount</label>
             <input id="tx-amount" value="0.01" />
           </div>
         </div>
         <div id="custom-token-row" class="grid-2 hidden" style="margin-bottom:10px;">
           <div>
-            <label class="fld">ERC-20 Token Address</label>
+            <label class="fld" for="tx-token-addr">ERC-20 Token Address</label>
             <input id="tx-token-addr" placeholder="0x..." />
           </div>
           <div>
-            <label class="fld">Token Decimals</label>
+            <label class="fld" for="tx-token-dec">Token Decimals</label>
             <input id="tx-token-dec" value="18" />
           </div>
         </div>
         <div style="margin-bottom:10px;">
-          <label class="fld">Recipient Address</label>
+          <label class="fld" for="tx-to">Recipient Address</label>
           <input id="tx-to" value="0x000000000000000000000000000000000000bEEF" />
         </div>
         <div style="margin-bottom:12px;">
-          <label class="fld">Commit Salt (auto-filled by Phase 1 for high-value anti-frontrun)</label>
+          <label class="fld" for="tx-salt">Commit Salt (auto-filled by Phase 1 for high-value anti-frontrun)</label>
           <input id="tx-salt" placeholder="Optional for < threshold; required for >= threshold" />
         </div>
         <div class="row">

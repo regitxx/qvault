@@ -23,6 +23,20 @@ function compileContracts() {
   for (const file of ["WOTSPlus128.sol", "QVault.sol", "QVaultFactory.sol"]) {
     sources[file] = { content: fs.readFileSync(path.join(CONTRACTS_DIR, file), "utf8") };
   }
+  sources["MockUSDC.sol"] = {
+    content: `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+contract MockUSDC {
+    mapping(address => uint256) public balanceOf;
+    function mint(address to, uint256 amount) external { balanceOf[to] += amount; }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOf[msg.sender] >= amount, "bal");
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}`,
+  };
   const input = {
     language: "Solidity",
     sources,
@@ -51,6 +65,7 @@ function compileContracts() {
   return {
     QVault: output.contracts["QVault.sol"]["QVault"],
     QVaultFactory: output.contracts["QVaultFactory.sol"]["QVaultFactory"],
+    MockUSDC: output.contracts["MockUSDC.sol"]["MockUSDC"],
   };
 }
 
@@ -139,13 +154,23 @@ async function runSuite(hardforkName, hardforkEnum) {
     return acct ? acct.balance : 0n;
   }
 
-  // 1. Deploy QVaultFactory
+  // 1. Deploy QVaultFactory & MockUSDC
   const depFactory = await sendTx({ data: "0x" + compiled.QVaultFactory.evm.bytecode.object });
   if (depFactory.reverted || !depFactory.createdAddress) throw new Error("Factory deploy failed");
   const factoryAddr = depFactory.createdAddress;
 
+  const depUsdc = await sendTx({ data: "0x" + compiled.MockUSDC.evm.bytecode.object });
+  if (depUsdc.reverted || !depUsdc.createdAddress) throw new Error("MockUSDC deploy failed");
+  const usdcAddr = depUsdc.createdAddress;
+
   // 2. Generate 1,024-leaf XMSS spending tree + 16-leaf recovery tree OFFLINE in Rust
-  const init = runRustVectors(["init", "--chain-id", "1", "--depth", "10"]);
+  //    Configure relayerAddr as ERC-4337 EntryPoint to verify canonical validateUserOp!
+  const init = runRustVectors([
+    "init",
+    "--chain-id", "1",
+    "--depth", "10",
+    "--entry-point", relayerAddr.toString(),
+  ]);
   const errSel = init.error_selectors;
   const recoveryDelay = 2 * 24 * 3600;
 
@@ -154,9 +179,17 @@ async function runSuite(hardforkName, hardforkEnum) {
     (await staticCallWithGas(factoryAddr, init.compute_vault_calldata)).returnHex
   );
 
-  // 4. Send 5 ETH to the counterfactual address BEFORE QVault is deployed!
+  // 4. Send 5 ETH + 10,000 MockUSDC to counterfactual address BEFORE QVault is deployed!
   const fundPre = await sendTx({ to: predictedVault, value: 5n * 10n ** 18n });
   if (fundPre.reverted) throw new Error("Pre-deploy counterfactual funding failed");
+
+  // mint(address,uint256) selector = 0x40c10f19
+  const mintCd =
+    "0x40c10f19" +
+    predictedVault.replace(/^0x/, "").padStart(64, "0") +
+    (10_000_000_000n).toString(16).padStart(64, "0");
+  const mintRes = await sendTx({ to: usdcAddr, data: mintCd });
+  if (mintRes.reverted) throw new Error("MockUSDC mint failed");
 
   // 5. Deploy QVault via QVaultFactory CREATE2 and verify exact address + preserved balance
   const depVault = await sendTx({ to: factoryAddr, data: init.deploy_vault_calldata });
@@ -169,7 +202,7 @@ async function runSuite(hardforkName, hardforkEnum) {
     throw new Error("Counterfactual balance mismatch after deploy");
   }
 
-  // 6. Generate REAL Rust-signed ABI calldata for all on-chain scenarios targeting `deployedVault`
+  // 6. Generate REAL Rust-signed ABI calldata for all 14 on-chain scenarios targeting `deployedVault`
   const recipient = "0x000000000000000000000000000000000000beef";
   const vec = runRustVectors([
     "vectors",
@@ -178,6 +211,7 @@ async function runSuite(hardforkName, hardforkEnum) {
     "--salt", init.vault_salt,
     "--vault", deployedVault,
     "--recipient", recipient,
+    "--usdc", usdcAddr,
   ]);
 
   const gasReport = {};
@@ -285,6 +319,44 @@ async function runSuite(hardforkName, hardforkEnum) {
     throw new Error("Final recipient balance mismatch");
   }
 
+  // Check 12: Real ERC-20 MockUSDC transfer (500 USDC) signed with Epoch #2 leaf #1
+  const tx12 = await sendTx({ to: deployedVault, data: vec.erc20_exec_calldata });
+  if (tx12.reverted) throw new Error(`Check 12 ERC-20 execute failed: ${tx12.errSelector}`);
+  const usdcBal1 = decodeUintWord((await staticCallWithGas(usdcAddr, vec.usdc_balance_of_recipient)).returnHex);
+  if (usdcBal1 !== 500_000_000n) throw new Error(`Check 12 USDC mismatch: got ${usdcBal1}`);
+  gasReport.erc20TransferTotalGas = Number(tx12.totalGas);
+
+  // Check 13: Atomic multi-call executeBatch (0.03 ETH + 250 USDC in ONE PQ signature, leaf #2)
+  const tx13 = await sendTx({ to: deployedVault, data: vec.batch_exec_calldata });
+  if (tx13.reverted) throw new Error(`Check 13 executeBatch failed: ${tx13.errSelector}`);
+  if ((await getBalance(recipient)) !== 1_200_000_000_000_000_000n) {
+    throw new Error("Check 13 ETH balance mismatch after batch");
+  }
+  const usdcBal2 = decodeUintWord((await staticCallWithGas(usdcAddr, vec.usdc_balance_of_recipient)).returnHex);
+  if (usdcBal2 !== 750_000_000n) throw new Error(`Check 13 USDC mismatch after batch: got ${usdcBal2}`);
+  gasReport.executeBatchTotalGas = Number(tx13.totalGas);
+
+  // Check 14: Canonical ERC-4337 v0.7 validateUserOp + replay rejection + executeFromEntryPoint
+  const tx14a = await sendTx({ to: deployedVault, data: vec.validate_user_op_calldata });
+  if (tx14a.reverted) throw new Error(`Check 14a validateUserOp reverted: ${tx14a.errSelector}`);
+  if (decodeUintWord(tx14a.returnHex) !== 0n) {
+    throw new Error(`Check 14a expected validationData=0, got ${tx14a.returnHex}`);
+  }
+  gasReport.erc4337ValidateUserOpTotalGas = Number(tx14a.totalGas);
+
+  // Replay of same PackedUserOperation MUST return validationData=1 (SIG_VALIDATION_FAILED)
+  const tx14b = await sendTx({ to: deployedVault, data: vec.validate_user_op_calldata });
+  if (tx14b.reverted || decodeUintWord(tx14b.returnHex) !== 1n) {
+    throw new Error(`Check 14b expected replay validationData=1, got ${tx14b.returnHex}`);
+  }
+
+  // EntryPoint executes call after validation succeeded
+  const tx14c = await sendTx({ to: deployedVault, data: vec.execute_from_ep_calldata });
+  if (tx14c.reverted) throw new Error(`Check 14c executeFromEntryPoint failed: ${tx14c.errSelector}`);
+  if ((await getBalance(recipient)) !== 1_210_000_000_000_000_000n) {
+    throw new Error("Check 14c ETH balance mismatch after executeFromEntryPoint");
+  }
+
   return {
     hardfork: hardforkName,
     qvaultBytecodeBytes: compiled.QVault.evm.deployedBytecode.object.length / 2,
@@ -300,5 +372,5 @@ async function runSuite(hardforkName, hardforkEnum) {
 const cancun = await runSuite("Cancun", Hardfork.Cancun);
 const prague = await runSuite("Prague (Pectra / EIP-7623)", Hardfork.Prague);
 
-console.log("\n=== QVAULT REAL SOLIDITY + RUST CROSS-LANGUAGE EVM VERIFICATION: 11/11 PASSED ===");
+console.log("\n=== QVAULT REAL SOLIDITY + RUST CROSS-LANGUAGE EVM VERIFICATION: 14/14 PASSED ===");
 console.log(JSON.stringify({ cancun, prague }, null, 2));
