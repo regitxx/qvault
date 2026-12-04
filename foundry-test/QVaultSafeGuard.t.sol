@@ -188,7 +188,7 @@ contract QVaultSafeGuardFuzzTest is TestBase {
     ) public {
         vm.assume(module != address(0));
         uint256 value = uint256(valueRaw) % 2 ether;
-        address recipient = address(0x000000000000000000000000000000000000Cafe);
+        address recipient = address(0x000000000000000000000000000000000000cafE);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
         safe.configure(guard, tree.root, TestWotsSigner.DEPTH, salt, bytes32(0), 10 ether, false);

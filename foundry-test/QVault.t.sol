@@ -257,7 +257,7 @@ contract QVaultFuzzTest is TestBase {
         bytes32 randomizer
     ) public {
         vm.assume(commitSalt != bytes32(0));
-        address recipient = address(0x000000000000000000000000000000000000Cafe);
+        address recipient = address(0x000000000000000000000000000000000000cafE);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
         QVault vault = QVault(
