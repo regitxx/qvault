@@ -139,6 +139,72 @@ contract QVaultSafeGuardFuzzTest is TestBase {
         return QVaultSafeGuard.PQSignature(0, randomizer, wotsSig, proof);
     }
 
+    function _approveSafeCall(
+        TestWotsSigner.Depth2Tree memory tree,
+        uint256 safeNonce,
+        address recipient,
+        uint256 amount,
+        uint64 deadline,
+        bytes32 randomizer
+    ) internal {
+        bytes32 dataHash = keccak256("");
+        bytes32 actionHash = guard.hashSafeTxAction(
+            address(safe),
+            safeNonce,
+            recipient,
+            amount,
+            dataHash,
+            SafeOperation.Call,
+            deadline
+        );
+        QVaultSafeGuard.PQSignature memory sig = _signSafeLeaf0(tree, randomizer, actionHash);
+        guard.approveSafeTx(address(safe), safeNonce, recipient, amount, dataHash, SafeOperation.Call, deadline, sig);
+    }
+
+    function _approveModuleCall(
+        TestWotsSigner.Depth2Tree memory tree,
+        address module,
+        address recipient,
+        uint256 value,
+        bytes32 randomizer
+    ) internal {
+        bytes32 dataHash = keccak256("");
+        bytes32 modAction = guard.hashModuleTxAction(
+            address(safe),
+            0,
+            module,
+            recipient,
+            value,
+            dataHash,
+            SafeOperation.Call,
+            0
+        );
+        QVaultSafeGuard.PQSignature memory sig = _signSafeLeaf0(tree, randomizer, modAction);
+        guard.approveModuleTx(address(safe), 0, module, recipient, value, dataHash, SafeOperation.Call, 0, sig);
+    }
+
+    function _rotateSafe(
+        TestWotsSigner.Depth2Tree memory tree,
+        bytes32 newRoot,
+        bytes32 randomizer
+    ) internal {
+        bytes32 rotAction = keccak256(
+            abi.encodePacked(
+                "QVAULT-SAFE-ROTATE-V1",
+                block.chainid,
+                address(guard),
+                address(safe),
+                uint32(0),
+                newRoot,
+                uint8(10),
+                bytes32(0),
+                uint64(0)
+            )
+        );
+        QVaultSafeGuard.PQSignature memory sig = _signSafeLeaf0(tree, randomizer, rotAction);
+        guard.rotateRoot(address(safe), newRoot, 10, bytes32(0), 0, sig);
+    }
+
     // INV-11: Valid PQ pre-approval passes exact Safe transaction & nonce, then burns approval.
     function testFuzz_ValidPQApprovalExecutesExactSafeTx(
         bytes32 seed,
@@ -152,29 +218,7 @@ contract QVaultSafeGuardFuzzTest is TestBase {
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
         safe.configure(guard, tree.root, TestWotsSigner.DEPTH, salt, bytes32(0), 1 ether, true);
 
-        uint256 expectedSafeNonce = safe.nonce();
-        bytes32 dataHash = keccak256("");
-        uint64 deadline = uint64(block.timestamp + 3600);
-        bytes32 actionHash = guard.hashSafeTxAction(
-            address(safe),
-            expectedSafeNonce,
-            recipient,
-            amount,
-            dataHash,
-            SafeOperation.Call,
-            deadline
-        );
-
-        guard.approveSafeTx(
-            address(safe),
-            expectedSafeNonce,
-            recipient,
-            amount,
-            dataHash,
-            SafeOperation.Call,
-            deadline,
-            _signSafeLeaf0(tree, randomizer, actionHash)
-        );
+        _approveSafeCall(tree, safe.nonce(), recipient, amount, uint64(block.timestamp + 3600), randomizer);
 
         uint256 beforeBal = recipient.balance;
         safe.execTransaction(recipient, amount, "", SafeOperation.Call);
@@ -205,28 +249,7 @@ contract QVaultSafeGuardFuzzTest is TestBase {
         vm.expectRevert();
         safe.execTransactionFromModule(module, recipient, value, "", SafeOperation.Call);
 
-        bytes32 dataHash = keccak256("");
-        bytes32 modAction = guard.hashModuleTxAction(
-            address(safe),
-            0,
-            module,
-            recipient,
-            value,
-            dataHash,
-            SafeOperation.Call,
-            0
-        );
-        guard.approveModuleTx(
-            address(safe),
-            0,
-            module,
-            recipient,
-            value,
-            dataHash,
-            SafeOperation.Call,
-            0,
-            _signSafeLeaf0(tree, randomizer, modAction)
-        );
+        _approveModuleCall(tree, module, recipient, value, randomizer);
 
         uint256 beforeBal = recipient.balance;
         safe.execTransactionFromModule(module, recipient, value, "", SafeOperation.Call);
@@ -259,28 +282,7 @@ contract QVaultSafeGuardFuzzTest is TestBase {
         vm.expectRevert(abi.encodeWithSelector(QVaultSafeGuard.SafeIsFrozen.selector, address(safe)));
         safe.execTransaction(address(0xBEEF), 1 wei, "", SafeOperation.Call);
 
-        // PQ rotateRoot rotates to new epoch & unfreezes
-        bytes32 rotAction = keccak256(
-            abi.encodePacked(
-                "QVAULT-SAFE-ROTATE-V1",
-                block.chainid,
-                address(guard),
-                address(safe),
-                uint32(0),
-                newRoot,
-                uint8(10),
-                bytes32(0),
-                uint64(0)
-            )
-        );
-        guard.rotateRoot(
-            address(safe),
-            newRoot,
-            10,
-            bytes32(0),
-            0,
-            _signSafeLeaf0(tree, randomizer, rotAction)
-        );
+        _rotateSafe(tree, newRoot, randomizer);
 
         (bytes32 storedRoot, , , , uint32 epoch, , , , bool isFrozen) = guard.configs(address(safe));
         assertFalse(isFrozen, "Safe should be unfrozen after PQ rotateRoot");
