@@ -122,6 +122,23 @@ contract QVaultSafeGuardFuzzTest is TestBase {
         safe.execTransaction(address(0xBEEF), drainWei, "", SafeOperation.Call);
     }
 
+    function _signSafeLeaf0(
+        TestWotsSigner.Depth2Tree memory tree,
+        bytes32 randomizer,
+        bytes32 actionHash
+    ) internal view returns (QVaultSafeGuard.PQSignature memory) {
+        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
+            tree,
+            block.chainid,
+            address(safe),
+            0,
+            0,
+            randomizer,
+            actionHash
+        );
+        return QVaultSafeGuard.PQSignature(0, randomizer, wotsSig, proof);
+    }
+
     // INV-11: Valid PQ pre-approval passes exact Safe transaction & nonce, then burns approval.
     function testFuzz_ValidPQApprovalExecutesExactSafeTx(
         bytes32 seed,
@@ -147,15 +164,6 @@ contract QVaultSafeGuardFuzzTest is TestBase {
             SafeOperation.Call,
             deadline
         );
-        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
-            tree,
-            block.chainid,
-            address(safe),
-            0,
-            0,
-            randomizer,
-            actionHash
-        );
 
         guard.approveSafeTx(
             address(safe),
@@ -165,7 +173,7 @@ contract QVaultSafeGuardFuzzTest is TestBase {
             dataHash,
             SafeOperation.Call,
             deadline,
-            QVaultSafeGuard.PQSignature(0, randomizer, wotsSig, proof)
+            _signSafeLeaf0(tree, randomizer, actionHash)
         );
 
         uint256 beforeBal = recipient.balance;
@@ -208,15 +216,6 @@ contract QVaultSafeGuardFuzzTest is TestBase {
             SafeOperation.Call,
             0
         );
-        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
-            tree,
-            block.chainid,
-            address(safe),
-            0,
-            0,
-            randomizer,
-            modAction
-        );
         guard.approveModuleTx(
             address(safe),
             0,
@@ -226,7 +225,7 @@ contract QVaultSafeGuardFuzzTest is TestBase {
             dataHash,
             SafeOperation.Call,
             0,
-            QVaultSafeGuard.PQSignature(0, randomizer, wotsSig, proof)
+            _signSafeLeaf0(tree, randomizer, modAction)
         );
 
         uint256 beforeBal = recipient.balance;
@@ -273,22 +272,13 @@ contract QVaultSafeGuardFuzzTest is TestBase {
                 uint64(0)
             )
         );
-        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
-            tree,
-            block.chainid,
-            address(safe),
-            0,
-            0,
-            randomizer,
-            rotAction
-        );
         guard.rotateRoot(
             address(safe),
             newRoot,
             10,
             bytes32(0),
             0,
-            QVaultSafeGuard.PQSignature(0, randomizer, wotsSig, proof)
+            _signSafeLeaf0(tree, randomizer, rotAction)
         );
 
         (bytes32 storedRoot, , , , uint32 epoch, , , , bool isFrozen) = guard.configs(address(safe));

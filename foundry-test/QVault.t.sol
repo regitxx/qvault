@@ -74,6 +74,28 @@ contract QVaultFuzzTest is TestBase {
         );
     }
 
+    function _recover(
+        bytes32 vaultSalt,
+        uint32 leafIndex,
+        bytes32 randomizer,
+        bytes32 actionHash,
+        bytes memory sig,
+        bytes32[] memory proof
+    ) internal view returns (bytes32) {
+        return harness.recoverRoot(
+            block.chainid,
+            address(this),
+            vaultSalt,
+            0,
+            leafIndex,
+            TestWotsSigner.DEPTH,
+            randomizer,
+            actionHash,
+            sig,
+            proof
+        );
+    }
+
     // INV-01 & INV-02: Valid WOTS+-128 + XMSS signatures always recover exact root across fuzzed inputs.
     function testFuzz_WotsValidSignatureRecoversExactRoot(
         bytes32 seed,
@@ -94,18 +116,7 @@ contract QVaultFuzzTest is TestBase {
             actionHash
         );
 
-        bytes32 recovered = harness.recoverRoot(
-            block.chainid,
-            address(this),
-            vaultSalt,
-            0,
-            leafIndex,
-            TestWotsSigner.DEPTH,
-            randomizer,
-            actionHash,
-            sig,
-            proof
-        );
+        bytes32 recovered = _recover(vaultSalt, leafIndex, randomizer, actionHash, sig, proof);
         assertEq(recovered, tree.root, "recovered root mismatch");
     }
 
@@ -133,34 +144,12 @@ contract QVaultFuzzTest is TestBase {
             actionHash
         );
 
-        bytes32 wrongMsgRoot = harness.recoverRoot(
-            block.chainid,
-            address(this),
-            vaultSalt,
-            0,
-            0,
-            TestWotsSigner.DEPTH,
-            randomizer,
-            wrongActionHash,
-            sig,
-            proof
-        );
+        bytes32 wrongMsgRoot = _recover(vaultSalt, 0, randomizer, wrongActionHash, sig, proof);
         assertTrue(wrongMsgRoot != tree.root, "wrong actionHash unexpectedly matched root");
 
         uint256 idx = uint256(byteIdxRaw) % 560;
         sig[idx] = bytes1(uint8(sig[idx]) ^ xorMask);
-        bytes32 tamperedRoot = harness.recoverRoot(
-            block.chainid,
-            address(this),
-            vaultSalt,
-            0,
-            0,
-            TestWotsSigner.DEPTH,
-            randomizer,
-            actionHash,
-            sig,
-            proof
-        );
+        bytes32 tamperedRoot = _recover(vaultSalt, 0, randomizer, actionHash, sig, proof);
         assertTrue(tamperedRoot != tree.root, "tampered signature unexpectedly matched root");
     }
 
