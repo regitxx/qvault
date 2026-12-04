@@ -45,6 +45,35 @@ contract QVaultFuzzTest is TestBase {
         factory = new QVaultFactory();
     }
 
+    function _deployTestVault(
+        bytes32 root,
+        bytes32 recRoot,
+        uint8 recDepth,
+        bytes32 freezeCommit,
+        uint256 threshold,
+        uint32 minDelay,
+        uint64 recDelay,
+        address ep,
+        bytes32 salt
+    ) internal returns (QVault) {
+        return QVault(
+            payable(
+                factory.deployVault(
+                    root,
+                    TestWotsSigner.DEPTH,
+                    recRoot,
+                    recDepth,
+                    freezeCommit,
+                    threshold,
+                    minDelay,
+                    recDelay,
+                    ep,
+                    salt
+                )
+            )
+        );
+    }
+
     // INV-01 & INV-02: Valid WOTS+-128 + XMSS signatures always recover exact root across fuzzed inputs.
     function testFuzz_WotsValidSignatureRecoversExactRoot(
         bytes32 seed,
@@ -202,41 +231,12 @@ contract QVaultFuzzTest is TestBase {
         address recipient = address(0x000000000000000000000000000000000000bEEF);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        QVault vault = QVault(
-            payable(
-                factory.deployVault(
-                    tree.root,
-                    TestWotsSigner.DEPTH,
-                    bytes32(0),
-                    0,
-                    bytes32(0),
-                    1 ether,
-                    1,
-                    2 days,
-                    address(0),
-                    salt
-                )
-            )
-        );
+        QVault vault = _deployTestVault(tree.root, bytes32(0), 0, bytes32(0), 1 ether, 1, 2 days, address(0), salt);
         vm.deal(address(vault), 1 ether);
 
         uint64 deadline = uint64(block.timestamp + 3600);
         bytes32 intentHash = vault.hashExecuteIntent(recipient, amount, "", deadline);
-        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
-            tree,
-            block.chainid,
-            address(vault),
-            0,
-            0,
-            randomizer,
-            intentHash
-        );
-        QVault.PQSignature memory sig = QVault.PQSignature({
-            leafIndex: 0,
-            randomizer: randomizer,
-            wotsSig: wotsSig,
-            merkleProof: proof
-        });
+        QVault.PQSignature memory sig = _signLeaf0(tree, address(vault), 0, randomizer, intentHash);
 
         uint256 beforeBal = recipient.balance;
         vault.execute(recipient, amount, "", deadline, bytes32(0), sig);
@@ -260,35 +260,11 @@ contract QVaultFuzzTest is TestBase {
         address recipient = address(0x000000000000000000000000000000000000cafE);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        QVault vault = QVault(
-            payable(
-                factory.deployVault(
-                    tree.root,
-                    TestWotsSigner.DEPTH,
-                    bytes32(0),
-                    0,
-                    bytes32(0),
-                    0.1 ether,
-                    2,
-                    2 days,
-                    address(0),
-                    salt
-                )
-            )
-        );
+        QVault vault = _deployTestVault(tree.root, bytes32(0), 0, bytes32(0), 0.1 ether, 2, 2 days, address(0), salt);
         vm.deal(address(vault), 1 ether);
 
         bytes32 intentHash = vault.hashExecuteIntent(recipient, 0.2 ether, "", 0);
-        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
-            tree,
-            block.chainid,
-            address(vault),
-            0,
-            0,
-            randomizer,
-            intentHash
-        );
-        QVault.PQSignature memory sig = QVault.PQSignature(0, randomizer, wotsSig, proof);
+        QVault.PQSignature memory sig = _signLeaf0(tree, address(vault), 0, randomizer, intentHash);
 
         // Missing commitSalt reverts
         vm.expectRevert(abi.encodeWithSelector(QVault.CommitRequiredForHighValue.selector, 0.2 ether, 0.1 ether));
@@ -321,21 +297,16 @@ contract QVaultFuzzTest is TestBase {
         TestWotsSigner.Depth2Tree memory recTree = TestWotsSigner.buildTree(recSeed, block.chainid, salt, 1_000_000);
         bytes32 freezeCommitment = keccak256(abi.encodePacked("QVAULT-FREEZE-V1", block.chainid, salt, freezeSecret));
 
-        QVault vault = QVault(
-            payable(
-                factory.deployVault(
-                    spendTree.root,
-                    TestWotsSigner.DEPTH,
-                    recTree.root,
-                    TestWotsSigner.DEPTH,
-                    freezeCommitment,
-                    1 ether,
-                    1,
-                    1 days,
-                    address(0),
-                    salt
-                )
-            )
+        QVault vault = _deployTestVault(
+            spendTree.root,
+            recTree.root,
+            TestWotsSigner.DEPTH,
+            freezeCommitment,
+            1 ether,
+            1,
+            1 days,
+            address(0),
+            salt
         );
 
         vm.expectRevert(QVault.InvalidFreezeSecret.selector);
@@ -352,16 +323,8 @@ contract QVaultFuzzTest is TestBase {
         bytes32 recAction = keccak256(
             abi.encodePacked("QVAULT-RECOVER-V1", block.chainid, address(vault), uint32(1_000_000), freshRoot, uint8(10), bytes32(0))
         );
-        (bytes memory recWots, bytes32[] memory recProof) = TestWotsSigner.sign(
-            recTree,
-            block.chainid,
-            address(vault),
-            1_000_000,
-            0,
-            randomizer,
-            recAction
-        );
-        vault.initiateRecovery(freshRoot, 10, bytes32(0), QVault.PQSignature(0, randomizer, recWots, recProof));
+        QVault.PQSignature memory recSig = _signLeaf0(recTree, address(vault), 1_000_000, randomizer, recAction);
+        vault.initiateRecovery(freshRoot, 10, bytes32(0), recSig);
 
         // Finalizing before timelock reverts
         uint64 readyAt = uint64(block.timestamp) + 1 days;
@@ -387,33 +350,10 @@ contract QVaultFuzzTest is TestBase {
         vm.assume(caller != ep);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        QVault vault = QVault(
-            payable(
-                factory.deployVault(
-                    tree.root,
-                    TestWotsSigner.DEPTH,
-                    bytes32(0),
-                    0,
-                    bytes32(0),
-                    1 ether,
-                    1,
-                    2 days,
-                    ep,
-                    salt
-                )
-            )
-        );
+        QVault vault = _deployTestVault(tree.root, bytes32(0), 0, bytes32(0), 1 ether, 1, 2 days, ep, salt);
         vm.deal(address(vault), 0.1 ether);
 
-        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
-            tree,
-            block.chainid,
-            address(vault),
-            0,
-            0,
-            randomizer,
-            userOpHash
-        );
+        QVault.PQSignature memory sig = _signLeaf0(tree, address(vault), 0, randomizer, userOpHash);
         QVault.PackedUserOperation memory op = QVault.PackedUserOperation({
             sender: address(vault),
             nonce: 0,
@@ -423,7 +363,7 @@ contract QVaultFuzzTest is TestBase {
             preVerificationGas: 0,
             gasFees: bytes32(0),
             paymasterAndData: "",
-            signature: abi.encode(QVault.PQSignature(0, randomizer, wotsSig, proof))
+            signature: abi.encode(sig)
         });
 
         vm.prank(caller);
@@ -436,5 +376,24 @@ contract QVaultFuzzTest is TestBase {
         assertEq(validation, 0, "valid ERC-4337 UserOp rejected");
         assertTrue(vault.isLeafUsed(0), "ERC-4337 leaf not burned");
         assertEq(ep.balance, epBefore + 0.01 ether, "missingAccountFunds not prefunded");
+    }
+
+    function _signLeaf0(
+        TestWotsSigner.Depth2Tree memory tree,
+        address vaultAddr,
+        uint32 epoch,
+        bytes32 randomizer,
+        bytes32 actionHash
+    ) internal view returns (QVault.PQSignature memory) {
+        (bytes memory wotsSig, bytes32[] memory proof) = TestWotsSigner.sign(
+            tree,
+            block.chainid,
+            vaultAddr,
+            epoch,
+            0,
+            randomizer,
+            actionHash
+        );
+        return QVault.PQSignature(0, randomizer, wotsSig, proof);
     }
 }
