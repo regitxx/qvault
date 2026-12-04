@@ -245,9 +245,10 @@ contract QVaultSafeGuardFuzzTest is TestBase {
     ) public {
         vm.assume(freezeSecret != wrongSecret && newRoot != bytes32(0));
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        bytes32 freezeCommit = guard.computeSafeFreezeCommitment(address(safe), salt, freezeSecret);
-
-        safe.configure(guard, tree.root, TestWotsSigner.DEPTH, salt, freezeCommit, 1 ether, false);
+        {
+            bytes32 freezeCommit = guard.computeSafeFreezeCommitment(address(safe), salt, freezeSecret);
+            safe.configure(guard, tree.root, TestWotsSigner.DEPTH, salt, freezeCommit, 1 ether, false);
+        }
 
         vm.expectRevert(QVaultSafeGuard.InvalidFreezeSecret.selector);
         guard.emergencyFreeze(address(safe), wrongSecret);

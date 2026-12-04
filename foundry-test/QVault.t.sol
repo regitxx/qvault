@@ -45,31 +45,29 @@ contract QVaultFuzzTest is TestBase {
         factory = new QVaultFactory();
     }
 
-    function _deployTestVault(
+    function _deploySimpleVault(
         bytes32 root,
-        bytes32 recRoot,
-        uint8 recDepth,
-        bytes32 freezeCommit,
         uint256 threshold,
         uint32 minDelay,
-        uint64 recDelay,
         address ep,
         bytes32 salt
     ) internal returns (QVault) {
         return QVault(
             payable(
-                factory.deployVault(
-                    root,
-                    TestWotsSigner.DEPTH,
-                    recRoot,
-                    recDepth,
-                    freezeCommit,
-                    threshold,
-                    minDelay,
-                    recDelay,
-                    ep,
-                    salt
-                )
+                factory.deployVault(root, TestWotsSigner.DEPTH, bytes32(0), 0, bytes32(0), threshold, minDelay, 2 days, ep, salt)
+            )
+        );
+    }
+
+    function _deployRecoverableVault(
+        bytes32 root,
+        bytes32 recRoot,
+        bytes32 freezeCommit,
+        bytes32 salt
+    ) internal returns (QVault) {
+        return QVault(
+            payable(
+                factory.deployVault(root, TestWotsSigner.DEPTH, recRoot, TestWotsSigner.DEPTH, freezeCommit, 1 ether, 1, 1 days, address(0), salt)
             )
         );
     }
@@ -220,7 +218,7 @@ contract QVaultFuzzTest is TestBase {
         address recipient = address(0x000000000000000000000000000000000000bEEF);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        QVault vault = _deployTestVault(tree.root, bytes32(0), 0, bytes32(0), 1 ether, 1, 2 days, address(0), salt);
+        QVault vault = _deploySimpleVault(tree.root, 1 ether, 1, address(0), salt);
         vm.deal(address(vault), 1 ether);
 
         uint64 deadline = uint64(block.timestamp + 3600);
@@ -249,7 +247,7 @@ contract QVaultFuzzTest is TestBase {
         address recipient = address(0x000000000000000000000000000000000000cafE);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        QVault vault = _deployTestVault(tree.root, bytes32(0), 0, bytes32(0), 0.1 ether, 2, 2 days, address(0), salt);
+        QVault vault = _deploySimpleVault(tree.root, 0.1 ether, 2, address(0), salt);
         vm.deal(address(vault), 1 ether);
 
         bytes32 intentHash = vault.hashExecuteIntent(recipient, 0.2 ether, "", 0);
@@ -282,21 +280,13 @@ contract QVaultFuzzTest is TestBase {
         bytes32 randomizer
     ) public {
         vm.assume(freezeSecret != wrongSecret);
-        TestWotsSigner.Depth2Tree memory spendTree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
         TestWotsSigner.Depth2Tree memory recTree = TestWotsSigner.buildTree(recSeed, block.chainid, salt, 1_000_000);
-        bytes32 freezeCommitment = keccak256(abi.encodePacked("QVAULT-FREEZE-V1", block.chainid, salt, freezeSecret));
-
-        QVault vault = _deployTestVault(
-            spendTree.root,
-            recTree.root,
-            TestWotsSigner.DEPTH,
-            freezeCommitment,
-            1 ether,
-            1,
-            1 days,
-            address(0),
-            salt
-        );
+        QVault vault;
+        {
+            bytes32 spendRoot = TestWotsSigner.buildTree(seed, block.chainid, salt, 0).root;
+            bytes32 freezeCommitment = keccak256(abi.encodePacked("QVAULT-FREEZE-V1", block.chainid, salt, freezeSecret));
+            vault = _deployRecoverableVault(spendRoot, recTree.root, freezeCommitment, salt);
+        }
 
         vm.expectRevert(QVault.InvalidFreezeSecret.selector);
         vault.emergencyFreeze(wrongSecret);
@@ -339,7 +329,7 @@ contract QVaultFuzzTest is TestBase {
         vm.assume(caller != ep);
 
         TestWotsSigner.Depth2Tree memory tree = TestWotsSigner.buildTree(seed, block.chainid, salt, 0);
-        QVault vault = _deployTestVault(tree.root, bytes32(0), 0, bytes32(0), 1 ether, 1, 2 days, ep, salt);
+        QVault vault = _deploySimpleVault(tree.root, 1 ether, 1, ep, salt);
         vm.deal(address(vault), 0.1 ether);
 
         QVault.PQSignature memory sig = _signLeaf0(tree, address(vault), 0, randomizer, userOpHash);
