@@ -41,3 +41,14 @@ jobs:
           npm install --no-audit --no-fund --no-package-lock
           node verify.mjs
           node verify-wasm.mjs
+
+  foundry-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Run zero-dependency Foundry Solidity unit & fuzz tests (512 runs)
+        run: forge test -vvv --fuzz-runs 512

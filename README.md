@@ -1,8 +1,10 @@
 # QVault
 
+[![CI](https://github.com/regitxx/qvault/actions/workflows/ci.yml/badge.svg)](https://github.com/regitxx/qvault/actions/workflows/ci.yml) [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%2F%20Commercial-18181b)](LICENSE) [![Audit Scope](https://img.shields.io/badge/audit%20scope-1%2C155%20SLOC-18181b)](AUDIT_SCOPE.md)
+
 **Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault & Drop-In Safe{Wallet} Guard for Ethereum & EVM Chains.**
 
-Live Web App & Browser WASM Sandbox: **https://qvault.reziiix.com**
+Live Web App, Safe Custom App & Browser WASM Sandbox: **https://qvault.reziiix.com**
 
 QVault protects existing **ETH, USDC, ERC-20**, and **existing Safe{Wallet} multisigs** today using **pure hash-based cryptography** (`WOTS+-128 + XMSS` over native EVM `keccak256`) — with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
 
@@ -11,7 +13,7 @@ QVault protects existing **ETH, USDC, ERC-20**, and **existing Safe{Wallet} mult
 - **Full end-to-end Commit-Reveal ETH spend:** **120,273 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)
 - **Canonical ERC-4337 v0.7 Account Abstraction:** Built-in `IAccount.validateUserOp` (120,532 gas) for gasless / USDC-sponsored paymasters (Pimlico, Alchemy, Coinbase Paymaster) + atomic `executeBatch` (135,343 gas for ETH + USDC)
 - **Compact signature payload:** **916 bytes** (`560B` WOTS+-128 + `32B` randomizer + `320B` Merkle proof + `4B` leaf index)
-- **Zero-server-trust Browser WASM signer (`qvault.wasm`, 185 KB):** **~293 ms** 1,024-leaf tree gen, **0.53 ms** sign locally in Chrome/Safari/Firefox — private keys never leave your browser
+- **Zero-server-trust Browser WASM signer (`qvault.wasm`, 188 KB):** **~293 ms** 1,024-leaf tree gen, **0.53 ms** sign locally in Chrome/Safari/Firefox — private keys never leave your browser. Also loads as a native **Safe{Wallet} Custom App** (`/manifest.json` + CORS) inside `app.safe.global`.
 - **Live On-Chain + Instant Sandbox:** Deploy and operate real vaults or Safe Guards on **Arbitrum Sepolia, Base Sepolia, Ethereum Sepolia, Arbitrum One, Base, Optimism, and Ethereum Mainnet** via MetaMask/Rabby (relayer EOA pays gas only, zero custody authority), with WebCrypto AES-256-GCM backups 100% interoperable with the Rust CLI
 - **PQC Readiness Grade:** **A+ (100/100)** on [`pqradar`](https://github.com/regitxx/pqradar) — 0 Shor-breakable primitives, 0 lattice assumptions
 
@@ -53,12 +55,13 @@ Verified on real `solc 0.8.28` (`optimizer: 200 runs`, 0 warnings) bytecode runn
 | **Safe Guard Emergency Freeze (`emergencyFreeze`)** | **35,783** | **35,783** | Hash-locked instant Safe kill switch (blocks all Safe txs) |
 | **Safe Guard PQ Root Rotation (`rotateRoot`)** | **112,989** | **112,989** | Unfreezes & rotates to fresh 1,024 leaves without moving funds |
 
-Reproduce all **20/20** cross-language Solidity + Rust + Browser WASM EVM tests (including the Safe{Wallet} quantum hijack & `IModuleGuard` suite) yourself:
+Reproduce all **20/20** cross-language Solidity + Rust + Browser WASM EVM tests (including the Safe{Wallet} quantum hijack & `IModuleGuard` suite) and zero-dependency Foundry fuzz tests yourself:
 
 ```bash
 cargo test
 cargo build --release --all-targets
 cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
+forge test -vvv --fuzz-runs 512
 ```
 
 ---
@@ -96,12 +99,14 @@ qvault bench --depth 10
 - [`contracts/QVaultSafeGuard.sol`](contracts/QVaultSafeGuard.sol) — Multi-Safe singleton Post-Quantum Transaction Guard (`0xe6d7a83a`) & v1.5 Module Guard (`0x58401ed8`)
 - [`src/`](src/) — Pure-Rust Keccak-256, parallel XMSS tree builder, WOTS+-128 signer, ABI calldata encoder, AES-256-GCM keystore, CLI & minimal Web Vault
 - [`evm-verify/`](evm-verify/) — Real `solc 0.8.28` + `@ethereumjs/vm` cross-language verification harness (Cancun & Prague)
+- [`foundry-test/`](foundry-test/) — Zero-dependency Foundry Solidity unit & fuzz tests covering `INV-01` through `INV-14`
+- [`AUDIT_SCOPE.md`](AUDIT_SCOPE.md) & [`SECURITY.md`](SECURITY.md) — Exact 1,155 SLOC audit scope, formal invariants, threat model, and responsible disclosure policy
 
 ---
 
 ## Security Notice
 
-QVault is newly engineered open-source cryptographic software verified with automated unit, integration, and cross-language EVM tests. Have an independent smart-contract and cryptographic audit performed before securing significant mainnet funds. Never copy or restore an older keystore backup after signing with a leaf — WOTS+ leaves are strictly one-time use.
+QVault is newly engineered open-source cryptographic software verified with automated Rust, Foundry fuzz, and cross-language EVM tests. Review [`AUDIT_SCOPE.md`](AUDIT_SCOPE.md) and [`SECURITY.md`](SECURITY.md) and have an independent smart-contract and cryptographic audit performed before securing significant mainnet funds. Never copy or restore an older keystore backup after signing with a leaf — WOTS+ leaves are strictly one-time use.
 
 ## License
 

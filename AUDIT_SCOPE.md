@@ -1,0 +1,98 @@
+# QVault Smart Contract Audit Scope
+
+This document defines the exact in-scope Solidity contracts, compiler configuration, formal security invariants, threat model, and reproducible verification commands for independent third-party audits of **QVault** (`WOTSPlus128`, `QVault`, `QVaultFactory`, and `QVaultSafeGuard`).
+
+---
+
+## 1. Repository & Compiler Configuration
+
+| Parameter | Value |
+| --- | --- |
+| **Repository** | `https://github.com/regitxx/qvault` |
+| **License** | Dual-licensed: `AGPL-3.0-or-later` + Commercial Enterprise License (`admin@reziiix.com`) |
+| **Solidity Compiler** | `solc 0.8.28` (`pragma solidity ^0.8.28`) |
+| **Optimizer** | Enabled (`200` runs), legacy pipeline (`viaIR = false`, 0 compiler warnings) |
+| **Target EVM Versions** | Verified identically on **Mainnet Cancun** and **Prague / Pectra (EIP-7623)** |
+| **External Solidity Dependencies** | **None (0 external contracts or OpenZeppelin imports)** |
+
+---
+
+## 2. In-Scope Contracts (1,155 SLOC / 1,433 Total Lines)
+
+| File | Total Lines | Non-Blank / Non-Comment SLOC | Role |
+| --- | ---: | ---: | --- |
+| [`contracts/WOTSPlus128.sol`](contracts/WOTSPlus128.sol) | 184 | 149 | Pure-Keccak randomized WOTS+-128 (`w=16`, `n=16` bytes, 35 chains = 560B) + XMSS Merkle root recovery library with inline Yul (`memory-safe`) |
+| [`contracts/QVault.sol`](contracts/QVault.sol) | 607 | 472 | Post-quantum smart vault: 2-phase commit-reveal, 256-bit leaf burn bitmap, root rotation, hash-locked emergency freeze, timelocked cold-storage recovery, EIP-1271, canonical ERC-4337 v0.7 `IAccount.validateUserOp` |
+| [`contracts/QVaultFactory.sol`](contracts/QVaultFactory.sol) | 77 | 69 | Deterministic counterfactual `CREATE2` deployer binding `vaultSalt` into constructor and tree domain seed |
+| [`contracts/QVaultSafeGuard.sol`](contracts/QVaultSafeGuard.sol) | 565 | 465 | Permissionless multi-Safe singleton implementing Safe v1.3/v1.4/v1.5 `ITransactionGuard` (`0xe6d7a83a`), Safe v1.5 `IModuleGuard` (`0x58401ed8`), and `IERC165` (`0x01ffc9a7`) |
+| **Total** | **1,433** | **1,155** | All four production contracts |
+
+Out of scope for Solidity review (unless separately requested for cryptographic review): Rust CLI/WASM signer (`src/`, `wasm/`) and test harnesses (`evm-verify/`, `foundry-test/`).
+
+---
+
+## 3. Cryptographic Specification Summary
+
+- **Hash primitive:** Native EVM `keccak256` exclusively (zero elliptic curves, zero pairings, zero lattices).
+- **WOTS+-128 parameters:** `w = 16`, `n = 16` bytes (128-bit truncated chain outputs), `len1 = 32` message nibbles, `len2 = 3` checksum nibbles (`max checksum = 32 * 15 = 480 < 16^3`), `len = 35` chains (`560` bytes raw signature).
+- **Domain separation:**
+  - Tree domain seed: `keccak256("QVAULT-TREE-V1" || chainId || vaultSalt || rootEpoch)` (32 bytes, avoids circularity with counterfactual `CREATE2` address).
+  - Message digest: `bytes16(keccak256("QVAULT-MSG-V1" || chainId || vault || rootEpoch || leafIndex || randomizer || actionHash))`.
+  - Chain step `F` (55 bytes, fits in 1 Keccak-f[1600] permutation): `0x01 || domainSeed(32) || leafIndex(4) || chainIdx(1) || step(1) || x(16)` truncated to top 16 bytes.
+  - Leaf hash (597 bytes): `0x02 || domainSeed(32) || leafIndex(4) || pk[0..35](560)`.
+  - Merkle internal node (102 bytes): `0x03 || domainSeed(32) || level(1) || parentIdx(4) || left(32) || right(32)`.
+- **Recovery namespace isolation:** `QVault.sol` initializes `recoveryEpoch = 1_000_000` with its own `usedRecoveryBitmap`, separating recovery XMSS leaves from spending XMSS leaves (`rootEpoch` starting at `0`).
+
+---
+
+## 4. Formal Security Invariants
+
+### WOTS+-128 & XMSS (`WOTSPlus128.sol`)
+- **INV-01 (Strict Input Bounds):** `recoverRoot` MUST revert on `wotsSig.length != 560`, `merkleProof.length != treeDepth`, or `leafIndex >= (1 << treeDepth)`.
+- **INV-02 (Memory Safety):** Inline `assembly ("memory-safe")` blocks in `_recoverLeafHash` and `_ascendMerkle` MUST advance the free memory pointer (`0x40`) past every written byte and never corrupt Solidity scratch/heap memory.
+- **INV-03 (Cross-Domain Non-Replay):** Every recovered root binds `(chainId, vault, vaultSalt, rootEpoch, leafIndex, randomizer, actionHash)`. A valid signature on one chain, vault, epoch, leaf, or action MUST fail verification under any other tuple.
+
+### Standalone Post-Quantum Vault (`QVault.sol` & `QVaultFactory.sol`)
+- **INV-04 (One-Time Leaf Burn):** Once any spending leaf `(rootEpoch, leafIndex)` is verified via `execute`, `executeBatch`, `rotateRoot`, `updateCommitPolicy`, `validateUserOp`, or `validatePQUserOp`, its bit in `usedLeafBitmap[rootEpoch]` MUST be set and `usedLeafCount` incremented before external calls, preventing replay and reentrancy reuse.
+- **INV-05 (Commit-Reveal Mempool Shield):** Any `execute` or `executeBatch` with `value >= commitThresholdWei` (or non-zero `commitSalt`) MUST revert unless `intentCommits[commitment]` exists, `block.number >= committedAt + minCommitDelayBlocks`, and `block.number <= committedAt + maxCommitWindowBlocks`. Consumed commitments MUST be deleted before external calls.
+- **INV-06 (Emergency Freeze Dominance):** When `frozen == true`, `commitIntent`, `execute`, `executeBatch`, `rotateRoot`, `updateCommitPolicy`, `executeFromEntryPoint`, and `executeBatchFromEntryPoint` MUST revert; `isValidSignature` MUST return `0xffffffff`; `validateUserOp` and `validatePQUserOp` MUST return `1`. Only a completed cold-storage recovery (`initiateRecovery` + timelock + `finalizeRecovery`) can clear `frozen`.
+- **INV-07 (Cold Recovery Timelock):** `finalizeRecovery` MUST revert before `pendingRecovery.executeAfter` (`>= recoveryDelaySeconds` after `initiateRecovery`) and MUST burn a recovery leaf from `recoveryRoot` / `usedRecoveryBitmap`.
+- **INV-08 (ERC-4337 EntryPoint Isolation):** `validateUserOp`, `validatePQUserOp`, `executeFromEntryPoint`, and `executeBatchFromEntryPoint` MUST revert with `OnlyEntryPoint()` whenever `entryPoint == address(0)` or `msg.sender != entryPoint`.
+- **INV-09 (Counterfactual Determinism):** `QVaultFactory.computeVaultAddress(...)` MUST equal the exact address deployed by `QVaultFactory.deployVault(...)` with identical constructor parameters and `salt`.
+
+### Drop-In Safe{Wallet} Guard (`QVaultSafeGuard.sol`)
+- **INV-10 (Irrevocable Initial Lock):** Once `configs[safe].xmssRoot != bytes32(0)`, `configureSafe` MUST permanently revert with `AlreadyConfigured(safe)`. Compromised Safe ECDSA owners MUST NOT be able to overwrite `xmssRoot`, `vaultSalt`, `freezeCommitment`, `minValueWei`, or `guardAllCalls`.
+- **INV-11 (Safe Nonce Ordering):** Because `Safe.sol` (v1.3/v1.4/v1.5) increments `nonce++` *before* calling `guard.checkTransaction(...)`, `_checkSafeTransaction` MUST bind approvals to `ISafeNonce(safe).nonce() - 1` and revert if `currentNonce == 0`.
+- **INV-12 (Unconditional Admin & DelegateCall Gating):** Even when `guardAllCalls == false` and `value < minValueWei`, `_checkSafeTransaction` MUST unconditionally require a valid, unexpired PQ approval whenever `to == safe` (blocking `setGuard(0)`, `enableModule`, `swapOwner`, `changeThreshold`, `setFallbackHandler`) or `operation == SafeOperation.DelegateCall`.
+- **INV-13 (Safe v1.5 Module Guard Coverage):** `checkModuleTransaction` MUST block any module execution lacking a matching, unexpired `approvedModuleTx[safe][modKey]` bound to sequential `moduleNonce[safe]`, and MUST increment `moduleNonce[safe]` and delete the approval on consumption.
+- **INV-14 (Safe Freeze Dominance & PQ-Only Recovery):** When `configs[safe].frozen == true`, `checkTransaction`, `checkModuleTransaction`, `approveSafeTx`, `approveModuleTx`, and `updatePolicy` MUST revert with `SafeIsFrozen(safe)`. Only a valid PQ-signed `rotateRoot` can rotate to a new epoch and clear `frozen`.
+
+---
+
+## 5. Known Design Assumptions & Operational Notes
+
+Auditors should evaluate the contracts against these explicitly documented assumptions:
+1. **128-bit post-quantum target:** Truncating WOTS+ chain outputs to `n = 16` bytes targets ~128-bit classical second-preimage resistance (~64-bit quantum Grover bound) with randomized `R` and full domain separation eliminating multi-target amortization.
+2. **Stateful XMSS key management:** Like all stateful hash-based schemes (RFC 8391 / NIST SP 800-208), leaf indices MUST NEVER be reused across different messages; client software burns leaf indices before returning signatures and warns against restoring stale keystore backups.
+3. **Hybrid Safe Guard model:** `QVaultSafeGuard` enforces hybrid `ECDSA (Safe owners) AND PQ (WOTS+-128 + XMSS)` co-signing on existing Safes. A quantum attacker who breaks ECDSA cannot steal funds or detach the guard, though losing either the Safe ECDSA quorum or the PQ XMSS key blocks spending (safe owners should maintain cold backups or rotate via PQ `rotateRoot` as appropriate).
+4. **Epoch ceiling (`uint32`):** `QVault.sol` reserves `recoveryEpoch = 1_000_000`; `rootEpoch` is intended to stay far below `1_000_000` (each depth-10 epoch holds 1,024 signatures, ~1 billion signatures before reaching `1_000_000`). Auditors may note whether an explicit guard on `rootEpoch < recoveryEpoch - 1` in `rotateRoot`/`finalizeRecovery` is desirable as defense-in-depth.
+5. **EIP-1271 / ERC-4337 `abi.decode` revert behavior:** `isValidSignature` and `validateUserOp` decode `PQSignature` directly before forwarding to `try this.verifyView(...)`; malformed ABI bytes revert rather than returning `0xffffffff`/`1`. Auditors may assess whether catching malformed `abi.decode` inputs is preferred for bundler compatibility.
+
+---
+
+## 6. Reproducing All Verification Suites
+
+```bash
+# 1. Rust cryptographic unit & integration tests (8/8)
+cargo test --locked
+
+# 2. Build release binary & EVM vector generator
+cargo build --release --locked --all-targets
+
+# 3. Real solc 0.8.28 + @ethereumjs/vm cross-language verification (Cancun + Prague / EIP-7623)
+#    Includes native Rust signer + Browser WASM signer + MockSafe quantum-hijack suite (20/20)
+cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
+
+# 4. Foundry unit & fuzz tests (zero external dependencies)
+forge test -vvv --fuzz-runs 512
+```

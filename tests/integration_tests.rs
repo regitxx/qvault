@@ -374,3 +374,39 @@ fn wasm_artifacts_and_persistent_analytics_endpoints_work() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn safe_manifest_social_card_and_head_routes_work() {
+    let state = AppState::default();
+
+    // GET + HEAD Safe App manifest, icon, OG card, robots.txt, sitemap.xml
+    for (path, expected_ct) in [
+        ("/manifest.json", "application/json; charset=utf-8"),
+        ("/safe-icon.svg", "image/svg+xml"),
+        ("/og-card.png", "image/png"),
+        ("/robots.txt", "text/plain; charset=utf-8"),
+        ("/sitemap.xml", "application/xml; charset=utf-8"),
+    ] {
+        let get_resp = route_request("GET", path, &[], &state);
+        assert_eq!(get_resp.status, 200, "GET {path} failed");
+        assert_eq!(get_resp.content_type, expected_ct);
+        assert!(!get_resp.body.is_empty(), "GET {path} returned empty body");
+
+        let head_resp = route_request("HEAD", path, &[], &state);
+        assert_eq!(head_resp.status, 200, "HEAD {path} failed");
+        assert_eq!(head_resp.content_type, expected_ct);
+        assert!(head_resp.body.is_empty(), "HEAD {path} should have empty body");
+    }
+
+    // PNG magic signature on /og-card.png
+    let png = route_request("GET", "/og-card.png", &[], &state);
+    assert_eq!(&png.body[0..8], b"\x89PNG\r\n\x1a\n");
+
+    // HTML includes OpenGraph + Twitter card tags and Audit Scope link
+    let html_resp = route_request("GET", "/", &[], &state);
+    assert_eq!(html_resp.status, 200);
+    let html = String::from_utf8(html_resp.body).unwrap();
+    assert!(html.contains("https://qvault.reziiix.com/og-card.png"));
+    assert!(html.contains("summary_large_image"));
+    assert!(html.contains("AUDIT_SCOPE.md"));
+}

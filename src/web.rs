@@ -15,6 +15,8 @@ use crate::vault::{LiveVaultSession, parse_decimal_units};
 pub const WASM_BYTES: &[u8] = include_bytes!("../assets/qvault.wasm");
 /// Compiled `solc 0.8.28` QVault & QVaultFactory bytecode + ABI artifacts (`contracts/artifacts.json`).
 pub const ARTIFACTS_JSON: &[u8] = include_bytes!("../contracts/artifacts.json");
+/// 1200x630 OpenGraph / Twitter social preview card (`assets/og-card.png`).
+pub const OG_CARD_PNG: &[u8] = include_bytes!("../assets/og-card.png");
 
 #[derive(Debug, Clone)]
 pub struct ServeConfig {
@@ -229,12 +231,68 @@ pub fn route_request_with_meta(
             }))
             .unwrap_or_default(),
         },
+        ("HEAD", "/manifest.json") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/json; charset=utf-8",
+            cache_control: "public, max-age=3600",
+            body: Vec::new(),
+        },
         ("GET", "/safe-icon.svg") => HttpResponse {
             status: 200,
             status_text: "OK",
             content_type: "image/svg+xml",
             cache_control: "public, max-age=86400",
             body: br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#18181b"/><text x="64" y="86" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-weight="700" font-size="72" fill="#ffffff">Q</text></svg>"##.to_vec(),
+        },
+        ("HEAD", "/safe-icon.svg") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "image/svg+xml",
+            cache_control: "public, max-age=86400",
+            body: Vec::new(),
+        },
+        ("GET", "/og-card.png") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "image/png",
+            cache_control: "public, max-age=86400",
+            body: OG_CARD_PNG.to_vec(),
+        },
+        ("HEAD", "/og-card.png") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "image/png",
+            cache_control: "public, max-age=86400",
+            body: Vec::new(),
+        },
+        ("GET", "/robots.txt") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: "public, max-age=86400",
+            body: b"User-agent: *\nAllow: /\nSitemap: https://qvault.reziiix.com/sitemap.xml\n".to_vec(),
+        },
+        ("HEAD", "/robots.txt") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: "public, max-age=86400",
+            body: Vec::new(),
+        },
+        ("GET", "/sitemap.xml") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/xml; charset=utf-8",
+            cache_control: "public, max-age=86400",
+            body: br##"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://qvault.reziiix.com/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url></urlset>"##.to_vec(),
+        },
+        ("HEAD", "/sitemap.xml") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/xml; charset=utf-8",
+            cache_control: "public, max-age=86400",
+            body: Vec::new(),
         },
         ("GET", "/") => HttpResponse::ok_html(render_web_ui()),
         ("HEAD", "/") => HttpResponse {
@@ -562,8 +620,18 @@ pub fn render_web_ui() -> String {
 <title>QVault — Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2318181b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='18' fill='%23ffffff'%3EQ%3C/text%3E%3C/svg%3E" />
 <meta name="description" content="Self-custodial post-quantum smart vault & drop-in Safe{{Wallet}} Guard for ETH and ERC-20. Pure Keccak-256 WOTS+-128 + XMSS (47,795 verify gas — ~75x cheaper than Falcon-512). Local Browser WASM signing." />
+<link rel="canonical" href="https://qvault.reziiix.com/" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://qvault.reziiix.com/" />
 <meta property="og:title" content="QVault — Post-Quantum Crypto Vault & Safe{{Wallet}} Guard for Ethereum & L2s" />
 <meta property="og:description" content="Zero elliptic curves. Zero lattice assumptions. Pure hash-based WOTS+-128 + XMSS smart vault & Safe{{Wallet}} PQ Guard running in Browser WASM & EVM at 47,795 verify gas." />
+<meta property="og:image" content="https://qvault.reziiix.com/og-card.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="QVault — Post-Quantum Smart Vault & Drop-In Safe{{Wallet}} Guard" />
+<meta name="twitter:description" content="Pure Keccak-256 WOTS+-128 + XMSS smart vault (47,795 verify gas, 0 EIP-7623 penalty) and Safe{{Wallet}} v1.3/v1.4/v1.5 PQ Guard. 188 KB client-side Rust WASM." />
+<meta name="twitter:image" content="https://qvault.reziiix.com/og-card.png" />
 <style>
   :root {{
     --bg: #fafafa;
@@ -678,7 +746,7 @@ pub fn render_web_ui() -> String {
     <div class="brand">QVault <span>v{version}</span></div>
     <div class="nav-links">
       <span id="wasm-status" class="pill pill-warn">Loading Browser WASM…</span>
-      <a href="https://pqradar.reziiix.com" target="_blank" rel="noopener">PQC Radar</a>
+      <a href="https://github.com/regitxx/qvault/blob/main/AUDIT_SCOPE.md" target="_blank" rel="noopener">Audit Scope</a>
       <a href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">Contracts</a>
       <a class="star-btn" href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>
