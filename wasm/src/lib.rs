@@ -17,10 +17,14 @@ use serde_json::{Value, json};
 
 use crate::abi::{
     compute_create2_address, compute_freeze_commitment, compute_intent_commitment,
-    encode_commit_intent, encode_emergency_freeze, encode_erc20_balance_of, encode_erc20_transfer,
+    compute_safe_freeze_commitment, encode_approve_safe_tx_calldata, encode_commit_intent,
+    encode_emergency_freeze, encode_erc20_balance_of, encode_erc20_transfer,
     encode_execute_calldata, encode_finalize_recovery_calldata, encode_initiate_recovery_calldata,
     encode_is_leaf_used, encode_qvault_deploy_bytecode, encode_rotate_root_calldata,
-    hash_execute_intent, hash_recovery_action, hash_rotate_action, selector,
+    encode_safe_configure_calldata, encode_safe_emergency_freeze_calldata,
+    encode_safe_rotate_root_calldata, encode_safe_set_guard_calldata,
+    encode_safe_set_module_guard_calldata, hash_execute_intent, hash_recovery_action,
+    hash_rotate_action, hash_safe_rotate_action, hash_safe_tx_action, selector,
 };
 use crate::keccak::{keccak256, parse_address, parse_bytes32, to_hex};
 use crate::wots::VaultDomain;
@@ -160,6 +164,10 @@ fn dispatch(req_bytes: &[u8]) -> Result<Value, String> {
         "sign_recovery" => op_sign_recovery(&v),
         "encode_erc20_transfer" => op_encode_erc20_transfer(&v),
         "encode_reads" => op_encode_reads(&v),
+        "safe_guard_setup" => op_safe_guard_setup(&v),
+        "sign_safe_tx" => op_sign_safe_tx(&v),
+        "encode_safe_freeze" => op_encode_safe_freeze(&v),
+        "sign_safe_rotate" => op_sign_safe_rotate(&v),
         other => Err(format!("Unknown WASM op `{other}`")),
     }
 }
@@ -483,5 +491,232 @@ fn op_encode_reads(v: &Value) -> Result<Value, String> {
         "finalizeRecovery": to_hex(&selector("finalizeRecovery()")),
         "isLeafUsed": to_hex(&encode_is_leaf_used(leaf_index)),
         "erc20BalanceOf": owner.map(|o| to_hex(&encode_erc20_balance_of(&o)))
+    }))
+}
+
+fn op_safe_guard_setup(v: &Value) -> Result<Value, String> {
+    let chain_id = req_u64(v, "chain_id")?;
+    let guard_address = parse_address(req_str(v, "guard_address")?)?;
+    let safe_address = parse_address(req_str(v, "safe_address")?)?;
+    let tree_depth = req_u64(v, "tree_depth")? as u8;
+    let master_seed = parse_bytes32(req_str(v, "master_seed_hex")?)?;
+    let vault_salt = parse_bytes32(req_str(v, "vault_salt_hex")?)?;
+    let freeze_secret = parse_bytes32(req_str(v, "freeze_secret_hex")?)?;
+    let min_value_wei = req_u128_str(v, "min_value_wei").unwrap_or(0);
+    let guard_all_calls = v.get("guard_all_calls").and_then(|x| x.as_bool()).unwrap_or(true);
+    let include_module_guard = v
+        .get("include_module_guard")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+
+    let domain = VaultDomain {
+        chain_id,
+        vault_address: safe_address,
+        vault_salt,
+        root_epoch: 0,
+    };
+    let tree = get_or_build_tree(&master_seed, domain, tree_depth)?;
+    let freeze_commitment = compute_safe_freeze_commitment(
+        chain_id,
+        &guard_address,
+        &safe_address,
+        &vault_salt,
+        &freeze_secret,
+    );
+
+    let configure_cd = encode_safe_configure_calldata(
+        &tree.root(),
+        tree_depth,
+        &vault_salt,
+        &freeze_commitment,
+        min_value_wei,
+        guard_all_calls,
+    );
+    let set_guard_cd = encode_safe_set_guard_calldata(&guard_address);
+    let set_module_guard_cd = encode_safe_set_module_guard_calldata(&guard_address);
+
+    let mut txs = vec![
+        json!({
+            "to": to_hex(&guard_address),
+            "value": "0",
+            "data": to_hex(&configure_cd)
+        }),
+        json!({
+            "to": to_hex(&safe_address),
+            "value": "0",
+            "data": to_hex(&set_guard_cd)
+        }),
+    ];
+    if include_module_guard {
+        txs.push(json!({
+            "to": to_hex(&safe_address),
+            "value": "0",
+            "data": to_hex(&set_module_guard_cd)
+        }));
+    }
+
+    let safe_tx_builder_batch = json!({
+        "version": "1.0",
+        "chainId": chain_id.to_string(),
+        "meta": {
+            "name": "Enable QVault Post-Quantum Guard",
+            "description": "Attach QVault WOTS+-128 + XMSS quantum-resistant co-signing guard to this Safe without moving funds."
+        },
+        "transactions": txs
+    });
+
+    Ok(json!({
+        "xmss_root": to_hex(&tree.root()),
+        "tree_depth": tree_depth,
+        "total_leaves": tree.leaf_count(),
+        "freeze_commitment": to_hex(&freeze_commitment),
+        "configure_safe_calldata": to_hex(&configure_cd),
+        "set_guard_calldata": to_hex(&set_guard_cd),
+        "set_module_guard_calldata": to_hex(&set_module_guard_cd),
+        "safe_tx_builder_json": safe_tx_builder_batch
+    }))
+}
+
+fn op_sign_safe_tx(v: &Value) -> Result<Value, String> {
+    let chain_id = req_u64(v, "chain_id")?;
+    let guard_address = parse_address(req_str(v, "guard_address")?)?;
+    let safe_address = parse_address(req_str(v, "safe_address")?)?;
+    let vault_salt = parse_bytes32(req_str(v, "vault_salt_hex")?)?;
+    let root_epoch = req_u64(v, "root_epoch")? as u32;
+    let tree_depth = req_u64(v, "tree_depth")? as u8;
+    let master_seed = parse_bytes32(req_str(v, "master_seed_hex")?)?;
+    let leaf_index = req_u64(v, "leaf_index")? as u32;
+    let randomizer = parse_bytes32(req_str(v, "randomizer_hex")?)?;
+    let safe_nonce = req_u64(v, "safe_nonce")?;
+    let to = parse_address(req_str(v, "to")?)?;
+    let value_wei = req_u128_str(v, "value_wei")?;
+    let data = decode_hex_vec(v.get("data_hex").and_then(|x| x.as_str()).unwrap_or("0x"))?;
+    let operation = v.get("operation").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+    let deadline = v.get("deadline").and_then(|x| x.as_u64()).unwrap_or(0);
+
+    let domain = VaultDomain {
+        chain_id,
+        vault_address: safe_address,
+        vault_salt,
+        root_epoch,
+    };
+    let tree = get_or_build_tree(&master_seed, domain, tree_depth)?;
+    let action_hash = hash_safe_tx_action(
+        chain_id,
+        &guard_address,
+        &safe_address,
+        root_epoch,
+        safe_nonce,
+        &to,
+        value_wei,
+        &data,
+        operation,
+        deadline,
+    );
+    let sig = tree.sign(&master_seed, leaf_index, randomizer, &action_hash)?;
+    if !verify_xmss_signature(&domain, tree_depth, &tree.root(), &action_hash, &sig) {
+        return Err("WASM Safe Guard self-verification failed".to_string());
+    }
+
+    let calldata = encode_approve_safe_tx_calldata(
+        &safe_address,
+        safe_nonce,
+        &to,
+        value_wei,
+        &data,
+        operation,
+        deadline,
+        &sig,
+    );
+
+    Ok(json!({
+        "xmss_root": to_hex(&tree.root()),
+        "action_hash": to_hex(&action_hash),
+        "leaf_index": leaf_index,
+        "sig_bytes": sig.total_bytes(),
+        "verified_locally": true,
+        "approve_safe_tx_calldata": to_hex(&calldata)
+    }))
+}
+
+fn op_encode_safe_freeze(v: &Value) -> Result<Value, String> {
+    let safe_address = parse_address(req_str(v, "safe_address")?)?;
+    let freeze_secret = parse_bytes32(req_str(v, "freeze_secret_hex")?)?;
+    let calldata = encode_safe_emergency_freeze_calldata(&safe_address, &freeze_secret);
+    Ok(json!({
+        "freeze_calldata": to_hex(&calldata)
+    }))
+}
+
+fn op_sign_safe_rotate(v: &Value) -> Result<Value, String> {
+    let chain_id = req_u64(v, "chain_id")?;
+    let guard_address = parse_address(req_str(v, "guard_address")?)?;
+    let safe_address = parse_address(req_str(v, "safe_address")?)?;
+    let vault_salt = parse_bytes32(req_str(v, "vault_salt_hex")?)?;
+    let root_epoch = req_u64(v, "root_epoch")? as u32;
+    let tree_depth = req_u64(v, "tree_depth")? as u8;
+    let master_seed = parse_bytes32(req_str(v, "master_seed_hex")?)?;
+    let leaf_index = req_u64(v, "leaf_index")? as u32;
+    let randomizer = parse_bytes32(req_str(v, "randomizer_hex")?)?;
+    let new_master_seed = parse_bytes32(req_str(v, "new_master_seed_hex")?)?;
+    let new_tree_depth = req_u64(v, "new_tree_depth")? as u8;
+    let new_freeze_secret = parse_bytes32(req_str(v, "new_freeze_secret_hex")?)?;
+    let deadline = v.get("deadline").and_then(|x| x.as_u64()).unwrap_or(0);
+
+    let cur_domain = VaultDomain {
+        chain_id,
+        vault_address: safe_address,
+        vault_salt,
+        root_epoch,
+    };
+    let next_domain = VaultDomain {
+        chain_id,
+        vault_address: safe_address,
+        vault_salt,
+        root_epoch: root_epoch + 1,
+    };
+    let cur_tree = get_or_build_tree(&master_seed, cur_domain, tree_depth)?;
+    let next_tree = get_or_build_tree(&new_master_seed, next_domain, new_tree_depth)?;
+    let new_freeze_commitment = compute_safe_freeze_commitment(
+        chain_id,
+        &guard_address,
+        &safe_address,
+        &vault_salt,
+        &new_freeze_secret,
+    );
+
+    let action_hash = hash_safe_rotate_action(
+        chain_id,
+        &guard_address,
+        &safe_address,
+        root_epoch,
+        &next_tree.root(),
+        new_tree_depth,
+        &new_freeze_commitment,
+        deadline,
+    );
+    let sig = cur_tree.sign(&master_seed, leaf_index, randomizer, &action_hash)?;
+    if !verify_xmss_signature(&cur_domain, tree_depth, &cur_tree.root(), &action_hash, &sig) {
+        return Err("WASM Safe Guard rotateRoot self-verification failed".to_string());
+    }
+
+    let calldata = encode_safe_rotate_root_calldata(
+        &safe_address,
+        &next_tree.root(),
+        new_tree_depth,
+        &new_freeze_commitment,
+        deadline,
+        &sig,
+    );
+
+    Ok(json!({
+        "new_root_epoch": root_epoch + 1,
+        "new_xmss_root": to_hex(&next_tree.root()),
+        "new_freeze_commitment": to_hex(&new_freeze_commitment),
+        "new_total_leaves": next_tree.leaf_count(),
+        "leaf_index": leaf_index,
+        "sig_bytes": sig.total_bytes(),
+        "verified_locally": true,
+        "rotate_calldata": to_hex(&calldata)
     }))
 }

@@ -274,7 +274,50 @@ if (!cliSignOut.verified_locally || cliSignOut.leaf_index_burned !== 0) {
   throw new Error("Browser WebCrypto -> Rust CLI keystore interop failed");
 }
 
-console.log("=== QVAULT BROWSER WASM <-> SOLIDITY 0.8.28 REAL EVM + CLI KEYSTORE INTEROP: ALL PASSED ===");
+// 10. Verify Browser WASM Safe{Wallet} PQ Guard (`safe_guard_setup` + `sign_safe_tx` + `encode_safe_freeze`) on Prague EVM!
+const depGuard = await sendTx({ data: artifacts.QVaultSafeGuard.bytecode });
+const guardAddr = depGuard.createdAddress;
+const sgSetup = wasmCall({
+  op: "safe_guard_setup",
+  chain_id: 1,
+  guard_address: guardAddr,
+  safe_address: relayerAddr.toString(),
+  tree_depth: 10,
+  master_seed_hex: "0x" + "a1".repeat(32),
+  vault_salt_hex: "0x" + "b2".repeat(32),
+  freeze_secret_hex: "0x" + "c3".repeat(32),
+  min_value_wei: "0",
+  guard_all_calls: true,
+  include_module_guard: true,
+});
+await sendTx({ to: guardAddr, data: sgSetup.configure_safe_calldata });
+const sgSign = wasmCall({
+  op: "sign_safe_tx",
+  chain_id: 1,
+  guard_address: guardAddr,
+  safe_address: relayerAddr.toString(),
+  vault_salt_hex: "0x" + "b2".repeat(32),
+  root_epoch: 0,
+  tree_depth: 10,
+  master_seed_hex: "0x" + "a1".repeat(32),
+  leaf_index: 0,
+  randomizer_hex: "0x" + "d4".repeat(32),
+  safe_nonce: 0,
+  to: recipient,
+  value_wei: "500000000000000000",
+  data_hex: "0x",
+  operation: 0,
+  deadline: 0,
+});
+const sgApproveTx = await sendTx({ to: guardAddr, data: sgSign.approve_safe_tx_calldata });
+const sgFreeze = wasmCall({
+  op: "encode_safe_freeze",
+  safe_address: relayerAddr.toString(),
+  freeze_secret_hex: "0x" + "c3".repeat(32),
+});
+const sgFreezeTx = await sendTx({ to: guardAddr, data: sgFreeze.freeze_calldata });
+
+console.log("=== QVAULT + SAFE GUARD BROWSER WASM <-> SOLIDITY 0.8.28 REAL EVM + CLI KEYSTORE INTEROP: ALL PASSED ===");
 console.log(
   JSON.stringify(
     {
@@ -285,7 +328,10 @@ console.log(
       wasmCommitRevealExecuteGas: execTx.totalGas,
       wasmRotateRootGas: rotTx.totalGas,
       wasmEmergencyFreezeGas: frzTx.totalGas,
+      wasmSafeGuardApproveGas: sgApproveTx.totalGas,
+      wasmSafeGuardFreezeGas: sgFreezeTx.totalGas,
       deployedVault: vaultAddr,
+      deployedSafeGuard: guardAddr,
     },
     null,
     2

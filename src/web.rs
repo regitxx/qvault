@@ -535,9 +535,9 @@ pub fn render_web_ui() -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>QVault — Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2318181b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='18' fill='%23ffffff'%3EQ%3C/text%3E%3C/svg%3E" />
-<meta name="description" content="Self-custodial post-quantum smart vault for ETH and ERC-20. Pure Keccak-256 WOTS+-128 + XMSS (55,235 verify gas — 65x cheaper than Falcon-512). Local Browser WASM signing." />
-<meta property="og:title" content="QVault — Post-Quantum Crypto Vault for Ethereum & L2s" />
-<meta property="og:description" content="Zero elliptic curves. Zero lattice assumptions. Pure hash-based WOTS+-128 + XMSS smart vault running in Browser WASM & EVM at 55,235 verify gas." />
+<meta name="description" content="Self-custodial post-quantum smart vault & drop-in Safe{{Wallet}} Guard for ETH and ERC-20. Pure Keccak-256 WOTS+-128 + XMSS (47,795 verify gas — ~75x cheaper than Falcon-512). Local Browser WASM signing." />
+<meta property="og:title" content="QVault — Post-Quantum Crypto Vault & Safe{{Wallet}} Guard for Ethereum & L2s" />
+<meta property="og:description" content="Zero elliptic curves. Zero lattice assumptions. Pure hash-based WOTS+-128 + XMSS smart vault & Safe{{Wallet}} PQ Guard running in Browser WASM & EVM at 47,795 verify gas." />
 <style>
   :root {{
     --bg: #fafafa;
@@ -661,9 +661,9 @@ pub fn render_web_ui() -> String {
     </div>
   </nav>
 
-  <h1>Zero-curve, zero-lattice quantum-safe vault.</h1>
+  <h1>Zero-curve, zero-lattice quantum-safe vault &amp; Safe Guard.</h1>
   <p class="lead">
-    Protect ETH and ERC-20 tokens using pure hash-based <code>WOTS+-128 + XMSS</code> verified in Solidity at <strong>55,235 gas</strong> (65&times; cheaper than Falcon-512).
+    Protect ETH, ERC-20 tokens, or any existing <strong>Safe&#123;Wallet&#125;</strong> multisig using pure hash-based <code>WOTS+-128 + XMSS</code> verified in Solidity at <strong>47,795 gas</strong> (~75&times; cheaper than Falcon-512, zero EIP-7623 penalty).
     <strong>All private keys and signatures run 100% locally in your browser via Rust WebAssembly</strong> — secrets never leave your device.
   </p>
 
@@ -671,13 +671,15 @@ pub fn render_web_ui() -> String {
     <div class="mode-bar" style="margin-bottom:0;">
       <button id="tab-onchain" class="mode-tab active" onclick="switchMode('onchain')">Live On-Chain (Real EVM)</button>
       <button id="tab-sandbox" class="mode-tab" onclick="switchMode('sandbox')">Instant Sandbox (No Wallet)</button>
+      <button id="tab-safe" class="mode-tab" onclick="switchMode('safe')">Safe&#123;Wallet&#125; PQ Guard</button>
     </div>
     <div id="wallet-controls" class="row">
       <select id="chain-select" aria-label="Target EVM network" style="width:auto;padding:7px 10px;" onchange="onChainChanged()">
+        <option value="421614">Arbitrum Sepolia (Testnet)</option>
         <option value="84532" selected>Base Sepolia (Testnet — Recommended)</option>
         <option value="11155111">Ethereum Sepolia (Testnet)</option>
-        <option value="8453">Base Mainnet</option>
         <option value="42161">Arbitrum One</option>
+        <option value="8453">Base Mainnet</option>
         <option value="10">Optimism</option>
         <option value="1">Ethereum Mainnet</option>
       </select>
@@ -753,7 +755,7 @@ pub fn render_web_ui() -> String {
           <strong id="v-name" style="font-size:16px;"></strong>
           <span id="v-mode-pill" class="pill pill-ok">On-Chain</span>
           <span id="v-status-pill" class="pill pill-ok">Active · Zero Curve · Zero Lattice</span>
-          <span class="pill pill-ok">55,235 Verify Gas (65&times; vs Falcon)</span>
+          <span class="pill pill-ok">47,795 Verify Gas (~75&times; vs Falcon)</span>
         </div>
         <div class="row">
           <button id="btn-sync" class="secondary" onclick="syncOnChainState()">Sync On-Chain</button>
@@ -876,6 +878,130 @@ pub fn render_web_ui() -> String {
     </div>
   </div>
 
+  <!-- SAFE{{WALLET}} POST-QUANTUM GUARD PANEL -->
+  <div id="safe-panel" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <div>
+          <strong style="font-size:16px;">Safe&#123;Wallet&#125; Post-Quantum Guard (Zero Fund Migration)</strong>
+          <div style="font-size:13px;color:var(--muted);margin-top:2px;">
+            Bolt a pure-Keccak <code>WOTS+-128 + XMSS</code> quantum lock onto ANY existing Safe v1.3 / v1.4 / v1.5 multisig without moving balances. Even if 100% of Safe ECDSA owner keys break, attackers cannot drain funds, call <code>setGuard(0)</code>, or enable rogue modules.
+          </div>
+        </div>
+        <span class="pill pill-ok">ERC-165 0xe6d7a83a · 0x58401ed8</span>
+      </div>
+      <div class="grid-3" style="margin-top:12px;">
+        <div class="metric">
+          <div class="l">Pure Safe Verify</div>
+          <div class="v">57,023 gas</div>
+          <div class="s">WOTS+-128 + depth-10 XMSS</div>
+        </div>
+        <div class="metric">
+          <div class="l">Approve Safe Tx</div>
+          <div class="v">146,331 gas</div>
+          <div class="s">Constant gas for any MultiSend</div>
+        </div>
+        <div class="metric">
+          <div class="l">Safe Panic Freeze</div>
+          <div class="v">35,783 gas</div>
+          <div class="s">Hash-locked instant Safe stop</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <form class="card" onsubmit="return false">
+        <div class="section-title">1. Attach PQ Guard to Existing Safe&#123;Wallet&#125;</div>
+        <div style="margin-bottom:10px;">
+          <label class="fld" for="sg-safe-addr">Existing Safe Multisig Address</label>
+          <input id="sg-safe-addr" value="0x0000000000000000000000000000000000005AFE" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <label class="fld" for="sg-guard-addr">QVaultSafeGuard Singleton Address</label>
+          <div class="row">
+            <input id="sg-guard-addr" style="flex:1;" value="0x000000000000000000000000000000000000904D" />
+            <button type="button" class="secondary" onclick="deploySafeGuardOnChain()">Deploy Guard</button>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div>
+            <label class="fld" for="sg-depth">XMSS Key Tree Depth</label>
+            <select id="sg-depth">
+              <option value="8">Depth 8 (256 Safe co-signs)</option>
+              <option value="10" selected>Depth 10 (1,024 Safe co-signs)</option>
+            </select>
+          </div>
+          <div>
+            <label class="fld" for="sg-policy">Protection Policy</label>
+            <select id="sg-policy">
+              <option value="all" selected>Guard ALL Safe txs (Recommended)</option>
+              <option value="high">Guard admin/DELEGATECALL + &ge; 1 ETH</option>
+            </select>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:12px;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
+            <input id="sg-mod-guard" type="checkbox" style="width:auto;" />
+            Also attach Safe v1.5 <code>setModuleGuard</code> (blocks unapproved module calls)
+          </label>
+        </div>
+        <div class="row">
+          <button type="button" class="primary" onclick="generateSafeGuardSetup()">Generate Keys in WASM &amp; Safe Batch JSON</button>
+          <button type="button" id="btn-dl-safe-batch" class="secondary hidden" onclick="downloadSafeBatchJson()">Download Safe Batch JSON</button>
+        </div>
+        <div id="sg-setup-feedback"></div>
+      </form>
+
+      <form class="card" onsubmit="return false">
+        <div class="section-title">2. Quantum Co-Sign a Safe Transaction (<code>approveSafeTx</code>)</div>
+        <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+          Sign locally in Browser WASM, submit <code>approveSafeTx</code> on-chain, then execute normally in unmodified <code>app.safe.global</code>.
+        </p>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div>
+            <label class="fld" for="sg-nonce">Safe Transaction Nonce</label>
+            <input id="sg-nonce" value="0" />
+          </div>
+          <div>
+            <label class="fld" for="sg-op">Operation</label>
+            <select id="sg-op">
+              <option value="0" selected>0 · Call</option>
+              <option value="1">1 · DelegateCall</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div>
+            <label class="fld" for="sg-to">Target Address (<code>to</code>)</label>
+            <input id="sg-to" value="0x000000000000000000000000000000000000bEEF" />
+          </div>
+          <div>
+            <label class="fld" for="sg-val">Value (ETH)</label>
+            <input id="sg-val" value="0.5" />
+          </div>
+        </div>
+        <div style="margin-bottom:12px;">
+          <label class="fld" for="sg-data">Calldata Hex (<code>0x</code> for ETH transfer, or ERC-20 / MultiSend payload)</label>
+          <input id="sg-data" value="0x" />
+        </div>
+        <div class="row">
+          <button type="button" class="primary" onclick="signSafeTxWasm(false)">Sign in Browser WASM</button>
+          <button type="button" class="secondary" onclick="signSafeTxWasm(true)">Sign &amp; Broadcast On-Chain</button>
+          <button type="button" class="danger" onclick="freezeSafeGuard()">Emergency Freeze Safe</button>
+        </div>
+        <div id="sg-sign-feedback"></div>
+      </form>
+    </div>
+
+    <div id="sg-output-card" class="card hidden">
+      <div class="row" style="justify-content:space-between;">
+        <strong id="sg-out-title" style="font-size:13px;">Safe&#123;Wallet&#125; PQ Guard Output</strong>
+        <span id="sg-out-meta" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+      <pre id="sg-out-pre"></pre>
+    </div>
+  </div>
+
   <footer>
     <div>Open-core AGPL-3.0 · Commercial licensing: <a href="mailto:admin@reziiix.com">admin@reziiix.com</a></div>
     <div>Pure Keccak-256 WOTS+-128 + XMSS · 100% Client-Side Browser WASM · Zero Curve · Zero Lattice</div>
@@ -884,19 +1010,21 @@ pub fn render_web_ui() -> String {
 
 <script>
 const CHAINS = {{
+  421614: {{ name: 'Arbitrum Sepolia', hex: '0x66eee', rpc: 'https://sepolia-rollup.arbitrum.io/rpc', explorer: 'https://sepolia.arbiscan.io', usdc: '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d', testnet: true }},
   84532: {{ name: 'Base Sepolia', hex: '0x14a34', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org', usdc: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', testnet: true }},
   11155111: {{ name: 'Ethereum Sepolia', hex: '0xaa36a7', rpc: 'https://rpc.sepolia.org', explorer: 'https://sepolia.etherscan.io', usdc: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', testnet: true }},
-  8453: {{ name: 'Base Mainnet', hex: '0x2105', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', testnet: false }},
   42161: {{ name: 'Arbitrum One', hex: '0xa4b1', rpc: 'https://arb1.arbitrum.io/rpc', explorer: 'https://arbiscan.io', usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', testnet: false }},
+  8453: {{ name: 'Base Mainnet', hex: '0x2105', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', testnet: false }},
   10: {{ name: 'Optimism', hex: '0xa', rpc: 'https://mainnet.optimism.io', explorer: 'https://optimistic.etherscan.io', usdc: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', testnet: false }},
   1: {{ name: 'Ethereum Mainnet', hex: '0x1', rpc: 'https://eth.llamarpc.com', explorer: 'https://etherscan.io', usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', testnet: false }},
 }};
 
 let wasmExports = null;
 let contractArtifacts = null;
-let appMode = 'onchain'; // 'onchain' | 'sandbox'
+let appMode = 'onchain'; // 'onchain' | 'sandbox' | 'safe'
 let walletAccount = null;
 let activeVault = null; // local self-custodial state (secrets NEVER leave browser!)
+let activeSafeGuard = null; // local self-custodial Safe{{Wallet}} PQ Guard session
 
 const textEnc = new TextEncoder();
 const textDec = new TextDecoder();
@@ -1000,7 +1128,16 @@ function switchMode(mode) {{
   appMode = mode;
   document.getElementById('tab-onchain').classList.toggle('active', mode === 'onchain');
   document.getElementById('tab-sandbox').classList.toggle('active', mode === 'sandbox');
-  document.getElementById('wallet-controls').classList.toggle('hidden', mode !== 'onchain');
+  document.getElementById('tab-safe').classList.toggle('active', mode === 'safe');
+  document.getElementById('wallet-controls').classList.toggle('hidden', mode === 'sandbox');
+  document.getElementById('safe-panel').classList.toggle('hidden', mode !== 'safe');
+  if (mode === 'safe') {{
+    document.getElementById('setup-panel').classList.add('hidden');
+    document.getElementById('vault-panel').classList.add('hidden');
+  }} else {{
+    document.getElementById('setup-panel').classList.toggle('hidden', Boolean(activeVault));
+    document.getElementById('vault-panel').classList.toggle('hidden', !activeVault);
+  }}
   document.getElementById('onchain-hint').classList.toggle('hidden', mode !== 'onchain');
   document.getElementById('create-title').textContent =
     mode === 'onchain' ? '1. Create & Deploy Quantum-Safe Vault' : '1. Create Local Browser-WASM Sandbox Vault';
@@ -1870,6 +2007,173 @@ function renderVault() {{
         : `<code>block #${{item.block}}</code>`;
       return `<div class="act-item"><div class="row" style="justify-content:space-between;"><div><span class="pill pill-ok" style="margin-right:8px;">${{item.kind}}</span>${{item.summary}}</div><div>${{txLink}}</div></div></div>`;
     }}).join('');
+  }}
+}}
+
+async function deploySafeGuardOnChain() {{
+  try {{
+    if (!walletAccount) await connectWallet();
+    if (!walletAccount) return;
+    const chainId = selectedChainId();
+    await ensureChain(chainId);
+    if (!contractArtifacts?.QVaultSafeGuard?.bytecode) {{
+      throw new Error('QVaultSafeGuard bytecode not loaded yet.');
+    }}
+    setFeedback('sg-setup-feedback', `Confirm QVaultSafeGuard singleton deployment on ${{CHAINS[chainId].name}} in your wallet…`, 'warn');
+    const txHash = await window.ethereum.request({{
+      method: 'eth_sendTransaction',
+      params: [{{ from: walletAccount, data: contractArtifacts.QVaultSafeGuard.bytecode }}]
+    }});
+    const receipt = await waitForReceipt(txHash);
+    const guardAddr = receipt.contractAddress;
+    document.getElementById('sg-guard-addr').value = guardAddr;
+    const exp = CHAINS[chainId]?.explorer;
+    const link = exp ? `<a class="mono-link" href="${{exp}}/address/${{guardAddr}}" target="_blank" rel="noopener">${{guardAddr}}</a>` : `<code>${{guardAddr}}</code>`;
+    setFeedback('sg-setup-feedback', `Deployed QVaultSafeGuard singleton at ${{link}} (${{parseInt(receipt.gasUsed, 16).toLocaleString()}} gas).`, 'ok');
+    logTelemetry('safe_guard_deploy', {{ chain_id: chainId, vault_address: guardAddr, tx_hash: txHash }});
+  }} catch (e) {{
+    setFeedback('sg-setup-feedback', e.message, 'bad');
+  }}
+}}
+
+async function generateSafeGuardSetup() {{
+  try {{
+    const chainId = selectedChainId();
+    const safeAddr = document.getElementById('sg-safe-addr').value.trim();
+    const guardAddr = document.getElementById('sg-guard-addr').value.trim();
+    const depth = parseInt(document.getElementById('sg-depth').value, 10);
+    const policy = document.getElementById('sg-policy').value;
+    const includeMod = document.getElementById('sg-mod-guard').checked;
+    const masterSeed = randHex32();
+    const vaultSalt = randHex32();
+    const freezeSecret = randHex32();
+
+    const t0 = performance.now();
+    const res = wasmCall({{
+      op: 'safe_guard_setup',
+      chain_id: chainId,
+      guard_address: guardAddr,
+      safe_address: safeAddr,
+      tree_depth: depth,
+      master_seed_hex: masterSeed,
+      vault_salt_hex: vaultSalt,
+      freeze_secret_hex: freezeSecret,
+      min_value_wei: policy === 'high' ? '1000000000000000000' : '0',
+      guard_all_calls: policy === 'all',
+      include_module_guard: includeMod,
+    }});
+    const ms = Math.round(performance.now() - t0);
+
+    activeSafeGuard = {{
+      chain_id: chainId,
+      safe_address: safeAddr,
+      guard_address: guardAddr,
+      tree_depth: depth,
+      root_epoch: 0,
+      next_leaf_index: 0,
+      master_seed_hex: masterSeed,
+      vault_salt_hex: vaultSalt,
+      freeze_secret_hex: freezeSecret,
+      xmss_root: res.xmss_root,
+      freeze_commitment: res.freeze_commitment,
+      batch_json: res.safe_tx_builder_json,
+    }};
+
+    document.getElementById('btn-dl-safe-batch').classList.remove('hidden');
+    document.getElementById('sg-output-card').classList.remove('hidden');
+    document.getElementById('sg-out-title').textContent = 'Safe Transaction Builder Batch JSON (Import into app.safe.global)';
+    document.getElementById('sg-out-meta').textContent = `XMSS root generated in ${{ms}} ms · ${{res.total_leaves}} one-time leaves`;
+    document.getElementById('sg-out-pre').textContent = JSON.stringify(res.safe_tx_builder_json, null, 2);
+    setFeedback('sg-setup-feedback', `Safe PQ Guard ready! XMSS Root: <code>${{res.xmss_root.slice(0, 18)}}…</code> (${{ms}} ms local WASM). Import the Safe Batch JSON in Safe Transaction Builder to protect your Safe without moving funds.`, 'ok');
+    logTelemetry('safe_guard_setup', {{ chain_id: chainId, tree_depth: depth, vault_address: safeAddr }});
+  }} catch (e) {{
+    setFeedback('sg-setup-feedback', e.message, 'bad');
+  }}
+}}
+
+function downloadSafeBatchJson() {{
+  if (!activeSafeGuard?.batch_json) return;
+  triggerJsonDownload(activeSafeGuard.batch_json, `qvault-safe-guard-${{activeSafeGuard.safe_address.slice(2, 10)}}.batch.json`);
+}}
+
+async function signSafeTxWasm(broadcast) {{
+  try {{
+    if (!activeSafeGuard) {{
+      setFeedback('sg-sign-feedback', 'Generate Safe PQ Guard keys in Step 1 first.', 'warn');
+      return;
+    }}
+    const sg = activeSafeGuard;
+    const safeNonce = parseInt(document.getElementById('sg-nonce').value.trim() || '0', 10);
+    const op = parseInt(document.getElementById('sg-op').value, 10);
+    const to = document.getElementById('sg-to').value.trim();
+    const valWei = parseUnits(document.getElementById('sg-val').value.trim() || '0', 18);
+    const dataHex = document.getElementById('sg-data').value.trim() || '0x';
+
+    const t0 = performance.now();
+    const signed = wasmCall({{
+      op: 'sign_safe_tx',
+      chain_id: sg.chain_id,
+      guard_address: sg.guard_address,
+      safe_address: sg.safe_address,
+      vault_salt_hex: sg.vault_salt_hex,
+      root_epoch: sg.root_epoch,
+      tree_depth: sg.tree_depth,
+      master_seed_hex: sg.master_seed_hex,
+      leaf_index: sg.next_leaf_index,
+      randomizer_hex: randHex32(),
+      safe_nonce: safeNonce,
+      to,
+      value_wei: valWei.toString(),
+      data_hex: dataHex,
+      operation: op,
+      deadline: 0,
+    }});
+    const signMs = (performance.now() - t0).toFixed(2);
+    sg.next_leaf_index += 1;
+
+    document.getElementById('sg-output-card').classList.remove('hidden');
+    document.getElementById('sg-out-title').textContent = `approveSafeTx Calldata (Safe Nonce #${{safeNonce}} · WOTS+-128 Leaf #${{signed.leaf_index}})`;
+    document.getElementById('sg-out-meta').textContent = `${{signed.sig_bytes}}B PQ sig · signed locally in ${{signMs}} ms · ~146k EVM gas`;
+    document.getElementById('sg-out-pre').textContent = signed.approve_safe_tx_calldata;
+
+    if (broadcast) {{
+      if (!walletAccount) await connectWallet();
+      if (!walletAccount) return;
+      await ensureChain(sg.chain_id);
+      const txHash = await window.ethereum.request({{
+        method: 'eth_sendTransaction',
+        params: [{{ from: walletAccount, to: sg.guard_address, data: signed.approve_safe_tx_calldata }}]
+      }});
+      const receipt = await waitForReceipt(txHash);
+      setFeedback('sg-sign-feedback', `PQ co-approval confirmed on-chain (${{parseInt(receipt.gasUsed, 16).toLocaleString()}} gas)! You can now execute Safe nonce #${{safeNonce}} in Safe&#123;Wallet&#125;.`, 'ok');
+    }} else {{
+      setFeedback('sg-sign-feedback', `Signed Safe nonce #${{safeNonce}} locally in ${{signMs}} ms (leaf #${{signed.leaf_index}}, ${{signed.sig_bytes}}B). Send this calldata to <code>${{sg.guard_address}}</code>, then execute normally in Safe&#123;Wallet&#125;.`, 'ok');
+    }}
+    logTelemetry('safe_guard_sign', {{ chain_id: sg.chain_id, vault_address: sg.safe_address }});
+  }} catch (e) {{
+    setFeedback('sg-sign-feedback', e.message, 'bad');
+  }}
+}}
+
+function freezeSafeGuard() {{
+  try {{
+    if (!activeSafeGuard) {{
+      setFeedback('sg-sign-feedback', 'Generate Safe PQ Guard keys in Step 1 first.', 'warn');
+      return;
+    }}
+    const sg = activeSafeGuard;
+    const frz = wasmCall({{
+      op: 'encode_safe_freeze',
+      safe_address: sg.safe_address,
+      freeze_secret_hex: sg.freeze_secret_hex,
+    }});
+    document.getElementById('sg-output-card').classList.remove('hidden');
+    document.getElementById('sg-out-title').textContent = 'Safe Emergency Freeze Calldata (35,783 EVM Gas)';
+    document.getElementById('sg-out-meta').textContent = 'Hash-locked instant Safe kill switch';
+    document.getElementById('sg-out-pre').textContent = frz.freeze_calldata;
+    setFeedback('sg-sign-feedback', 'Generated Safe Emergency Freeze calldata (~35.8k gas). Submitting this to QVaultSafeGuard immediately locks ALL outgoing Safe transactions.', 'warn');
+  }} catch (e) {{
+    setFeedback('sg-sign-feedback', e.message, 'bad');
   }}
 }}
 

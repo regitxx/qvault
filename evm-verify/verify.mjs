@@ -20,9 +20,76 @@ const RUST_VECTORS_BIN = path.join(ROOT, "target", "release", "examples", "evm_v
 
 function compileContracts() {
   const sources = {};
-  for (const file of ["WOTSPlus128.sol", "QVault.sol", "QVaultFactory.sol"]) {
+  for (const file of ["WOTSPlus128.sol", "QVault.sol", "QVaultFactory.sol", "QVaultSafeGuard.sol"]) {
     sources[file] = { content: fs.readFileSync(path.join(CONTRACTS_DIR, file), "utf8") };
   }
+  sources["MockSafe.sol"] = {
+    content: `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+import "./QVaultSafeGuard.sol";
+
+/// @notice Faithful Safe v1.3/v1.4/v1.5 execution mirror:
+///         - Checks ERC-165 supportsInterface(0xe6d7a83a) on setGuard & (0x58401ed8) on setModuleGuard
+///         - Increments nonce++ BEFORE calling guard.checkTransaction(...) (exact Safe.sol order!)
+///         - Enforces moduleGuard.checkModuleTransaction(...) on execTransactionFromModule
+contract MockSafe {
+    uint256 public nonce;
+    address public guard;
+    address public moduleGuard;
+
+    receive() external payable {}
+
+    function setupGuard(address g, bytes calldata configureData) external {
+        require(IERC165(g).supportsInterface(0xe6d7a83a), "GS300");
+        require(IERC165(g).supportsInterface(0x58401ed8), "GS301");
+        (bool ok, bytes memory ret) = g.call(configureData);
+        require(ok, string(ret));
+        guard = g;
+        moduleGuard = g;
+    }
+
+    function setGuard(address g) external {
+        require(msg.sender == address(this), "onlySelf");
+        if (g != address(0)) require(IERC165(g).supportsInterface(0xe6d7a83a), "GS300");
+        guard = g;
+    }
+
+    function execTransaction(address to, uint256 value, bytes calldata data, SafeOperation operation) external returns (bool success) {
+        uint256 usedNonce = nonce++;
+        bytes32 txHash = keccak256(abi.encode(to, value, keccak256(data), operation, usedNonce));
+        if (guard != address(0)) {
+            ITransactionGuard(guard).checkTransaction(
+                to, value, data, operation, 0, 0, 0, address(0), payable(address(0)), "", msg.sender
+            );
+        }
+        if (operation == SafeOperation.Call) {
+            (success, ) = to.call{value: value}(data);
+        } else {
+            (success, ) = to.delegatecall(data);
+        }
+        require(success, "safeExecFailed");
+        if (guard != address(0)) {
+            ITransactionGuard(guard).checkAfterExecution(txHash, success);
+        }
+    }
+
+    function execTransactionFromModule(address to, uint256 value, bytes calldata data, SafeOperation operation) external returns (bool success) {
+        bytes32 modHash;
+        if (moduleGuard != address(0)) {
+            modHash = IModuleGuard(moduleGuard).checkModuleTransaction(to, value, data, operation, msg.sender);
+        }
+        if (operation == SafeOperation.Call) {
+            (success, ) = to.call{value: value}(data);
+        } else {
+            (success, ) = to.delegatecall(data);
+        }
+        require(success, "modExecFailed");
+        if (moduleGuard != address(0)) {
+            IModuleGuard(moduleGuard).checkAfterModuleExecution(modHash, success);
+        }
+    }
+}`,
+  };
   sources["MockUSDC.sol"] = {
     content: `// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
@@ -65,6 +132,8 @@ contract MockUSDC {
   return {
     QVault: output.contracts["QVault.sol"]["QVault"],
     QVaultFactory: output.contracts["QVaultFactory.sol"]["QVaultFactory"],
+    QVaultSafeGuard: output.contracts["QVaultSafeGuard.sol"]["QVaultSafeGuard"],
+    MockSafe: output.contracts["MockSafe.sol"]["MockSafe"],
     MockUSDC: output.contracts["MockUSDC.sol"]["MockUSDC"],
   };
 }
@@ -357,11 +426,126 @@ async function runSuite(hardforkName, hardforkEnum) {
     throw new Error("Check 14c ETH balance mismatch after executeFromEntryPoint");
   }
 
+  // --- QVaultSafeGuard (Safe{Wallet} v1.3 / v1.4 / v1.5 Transaction & Module Guard) ---
+  const depGuard = await sendTx({ data: "0x" + compiled.QVaultSafeGuard.evm.bytecode.object });
+  if (depGuard.reverted) throw new Error("QVaultSafeGuard deploy failed");
+  const guardAddr = depGuard.createdAddress;
+
+  const depSafe = await sendTx({ data: "0x" + compiled.MockSafe.evm.bytecode.object });
+  if (depSafe.reverted) throw new Error("MockSafe deploy failed");
+  const safeAddr = depSafe.createdAddress;
+
+  // Fund MockSafe with 5 ETH
+  await sendTx({ to: safeAddr, value: 5n * 10n ** 18n });
+
+  const sg = runRustVectors([
+    "safe-guard",
+    "--chain-id",
+    "1",
+    "--depth",
+    "10",
+    "--guard",
+    guardAddr,
+    "--safe",
+    safeAddr,
+    "--module",
+    relayerAddr.toString(),
+    "--recipient",
+    recipient,
+  ]);
+
+  // Check 15: ERC-165 Safe Guard compliance (ITransactionGuard 0xe6d7a83a, IModuleGuard 0x58401ed8, IERC165 0x01ffc9a7)
+  if (decodeUintWord((await staticCallWithGas(guardAddr, sg.supports_tx_guard_calldata)).returnHex) !== 1n) {
+    throw new Error("Check 15a: supportsInterface(ITransactionGuard 0xe6d7a83a) must be true");
+  }
+  if (decodeUintWord((await staticCallWithGas(guardAddr, sg.supports_mod_guard_calldata)).returnHex) !== 1n) {
+    throw new Error("Check 15b: supportsInterface(IModuleGuard 0x58401ed8) must be true");
+  }
+  if (decodeUintWord((await staticCallWithGas(guardAddr, sg.supports_erc165_calldata)).returnHex) !== 1n) {
+    throw new Error("Check 15c: supportsInterface(IERC165 0x01ffc9a7) must be true");
+  }
+  if (decodeUintWord((await staticCallWithGas(guardAddr, sg.supports_invalid_calldata)).returnHex) !== 0n) {
+    throw new Error("Check 15d: supportsInterface(0xffffffff) must be false");
+  }
+  const tx15e = await sendTx({ to: safeAddr, data: sg.setup_guard_calldata });
+  if (tx15e.reverted) throw new Error(`Check 15e MockSafe.setupGuard failed: ${tx15e.errSelector}`);
+
+  // Check 16: Quantum Attacker Hijack Suite — WITHOUT PQ signature, attacker CANNOT:
+  //   (a) drain Safe ETH, (b) call setGuard(0) to remove guard, or (c) overwrite configureSafe!
+  const tx16a = await sendTx({ to: safeAddr, data: sg.mock_exec_tx0_calldata });
+  if (!tx16a.reverted || tx16a.errSelector !== sg.error_selectors.MissingPQApproval) {
+    throw new Error(`Check 16a expected MissingPQApproval, got ${tx16a.errSelector}`);
+  }
+  const tx16b = await sendTx({ to: safeAddr, data: sg.mock_exec_uninstall_calldata });
+  if (!tx16b.reverted || tx16b.errSelector !== sg.error_selectors.MissingPQApproval) {
+    throw new Error(`Check 16b expected MissingPQApproval on setGuard(0), got ${tx16b.errSelector}`);
+  }
+  const tx16c = await sendTx({ to: safeAddr, data: sg.mock_exec_reconfig_calldata });
+  if (!tx16c.reverted || tx16c.errSelector !== sg.error_selectors.MissingPQApproval) {
+    throw new Error(`Check 16c expected MissingPQApproval on reconfigure attempt, got ${tx16c.errSelector}`);
+  }
+
+  // Check 17: Pure view benchmark + PQ-approved Safe.execTransaction (0.5 ETH transfer)
+  const safeView = await staticCallWithGas(guardAddr, sg.verify_safe_action_view_calldata);
+  if (safeView.reverted || decodeUintWord("0x" + safeView.returnHex.slice(2, 66)) !== 1n) {
+    throw new Error("Check 17a verifySafeActionView failed");
+  }
+  gasReport.safeGuardVerifyViewGas = Number(safeView.execGas);
+
+  const tx17b = await sendTx({ to: guardAddr, data: sg.approve_tx0_calldata });
+  if (tx17b.reverted) throw new Error(`Check 17b approveSafeTx failed: ${tx17b.errSelector}`);
+  gasReport.safeGuardApproveTxGas = Number(tx17b.totalGas);
+
+  const balBeforeSafe = await getBalance(recipient);
+  const tx17c = await sendTx({ to: safeAddr, data: sg.mock_exec_tx0_calldata });
+  if (tx17c.reverted) throw new Error(`Check 17c MockSafe.execTransaction failed: ${tx17c.errSelector}`);
+  if ((await getBalance(recipient)) !== balBeforeSafe + 500_000_000_000_000_000n) {
+    throw new Error("Check 17c Safe ETH transfer balance mismatch");
+  }
+  gasReport.safeExecWithGuardOverheadGas = Number(tx17c.totalGas);
+
+  // Check 18: Safe v1.5 Module Guard — unapproved module call reverts; PQ-approved module call succeeds
+  const tx18a = await sendTx({ to: safeAddr, data: sg.mock_exec_mod_calldata });
+  if (!tx18a.reverted || tx18a.errSelector !== sg.error_selectors.MissingModulePQApproval) {
+    throw new Error(`Check 18a expected MissingModulePQApproval, got ${tx18a.errSelector}`);
+  }
+  const tx18b = await sendTx({ to: guardAddr, data: sg.approve_mod_calldata });
+  if (tx18b.reverted) throw new Error(`Check 18b approveModuleTx failed: ${tx18b.errSelector}`);
+  const tx18c = await sendTx({ to: safeAddr, data: sg.mock_exec_mod_calldata });
+  if (tx18c.reverted) throw new Error(`Check 18c MockSafe.execTransactionFromModule failed: ${tx18c.errSelector}`);
+  if ((await getBalance(recipient)) !== balBeforeSafe + 600_000_000_000_000_000n) {
+    throw new Error("Check 18c Safe module ETH transfer balance mismatch");
+  }
+
+  // Check 19: Safe Emergency Freeze blocks all Safe txs until PQ rotateRoot unfreezes
+  const tx19a = await sendTx({ to: guardAddr, data: sg.freeze_calldata });
+  if (tx19a.reverted) throw new Error(`Check 19a Safe emergencyFreeze failed: ${tx19a.errSelector}`);
+  gasReport.safeGuardFreezeGas = Number(tx19a.totalGas);
+  const tx19b = await sendTx({ to: safeAddr, data: sg.mock_exec_tx1_calldata });
+  if (!tx19b.reverted || tx19b.errSelector !== sg.error_selectors.SafeIsFrozen) {
+    throw new Error(`Check 19b expected SafeIsFrozen, got ${tx19b.errSelector}`);
+  }
+
+  // Check 20: Safe PQ rotateRoot unfreezes + rotates to Epoch 1, then nonce 1 Safe tx executes!
+  const tx20a = await sendTx({ to: guardAddr, data: sg.rotate_calldata });
+  if (tx20a.reverted) throw new Error(`Check 20a Safe rotateRoot failed: ${tx20a.errSelector}`);
+  gasReport.safeGuardRotateGas = Number(tx20a.totalGas);
+
+  const tx20b = await sendTx({ to: guardAddr, data: sg.approve_tx1_calldata });
+  if (tx20b.reverted) throw new Error(`Check 20b post-rotation approveSafeTx failed: ${tx20b.errSelector}`);
+  const tx20c = await sendTx({ to: safeAddr, data: sg.mock_exec_tx1_calldata });
+  if (tx20c.reverted) throw new Error(`Check 20c post-rotation Safe.execTransaction failed: ${tx20c.errSelector}`);
+  if ((await getBalance(recipient)) !== balBeforeSafe + 800_000_000_000_000_000n) {
+    throw new Error("Check 20c post-rotation Safe ETH transfer balance mismatch");
+  }
+
   return {
     hardfork: hardforkName,
     qvaultBytecodeBytes: compiled.QVault.evm.deployedBytecode.object.length / 2,
+    safeGuardBytecodeBytes: compiled.QVaultSafeGuard.evm.deployedBytecode.object.length / 2,
     factoryDeployGas: Number(depFactory.totalGas),
     vaultDeployGas: Number(depVault.totalGas),
+    safeGuardDeployGas: Number(depGuard.totalGas),
     treeDepth: 10,
     signatureBytes: vec.sig0_bytes,
     rustTreeGenMs: Number(init.tree_gen_ms.toFixed(2)),
@@ -372,5 +556,5 @@ async function runSuite(hardforkName, hardforkEnum) {
 const cancun = await runSuite("Cancun", Hardfork.Cancun);
 const prague = await runSuite("Prague (Pectra / EIP-7623)", Hardfork.Prague);
 
-console.log("\n=== QVAULT REAL SOLIDITY + RUST CROSS-LANGUAGE EVM VERIFICATION: 14/14 PASSED ===");
+console.log("\n=== QVAULT + SAFE GUARD REAL SOLIDITY + RUST CROSS-LANGUAGE EVM VERIFICATION: 20/20 PASSED ===");
 console.log(JSON.stringify({ cancun, prague }, null, 2));

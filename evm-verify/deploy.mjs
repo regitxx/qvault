@@ -11,14 +11,27 @@ function arg(name) {
 
 const rpcUrl = arg("--rpc") || process.env.QVAULT_RPC_URL;
 const privHex = arg("--private-key") || process.env.QVAULT_DEPLOYER_KEY;
+const only = (arg("--only") || "all").toLowerCase(); // factory | guard | all
 
 if (!rpcUrl || !privHex) {
   console.error(
-    "Usage: node deploy.mjs --rpc <RPC_URL> --private-key <0x32B_HEX>\n" +
-      "Example (Base Sepolia): node deploy.mjs --rpc https://sepolia.base.org --private-key 0x..."
+    "Usage: node deploy.mjs --rpc <RPC_URL> --private-key <0x32B_HEX> [--only all|factory|guard]\n" +
+      "Examples:\n" +
+      "  Arbitrum Sepolia: node deploy.mjs --rpc https://sepolia-rollup.arbitrum.io/rpc --private-key 0x...\n" +
+      "  Base Sepolia:     node deploy.mjs --rpc https://sepolia.base.org --private-key 0x..."
   );
   process.exit(1);
 }
+
+const EXPLORERS = {
+  1n: "https://etherscan.io",
+  11155111n: "https://sepolia.etherscan.io",
+  42161n: "https://arbiscan.io",
+  421614n: "https://sepolia.arbiscan.io",
+  8453n: "https://basescan.org",
+  84532n: "https://sepolia.basescan.org",
+  10n: "https://optimistic.etherscan.io",
+};
 
 async function rpc(method, params = []) {
   const res = await fetch(rpcUrl, {
@@ -39,41 +52,55 @@ const privBytes = hexToBytes(privHex.startsWith("0x") ? privHex : "0x" + privHex
 const deployer = createAddressFromPrivateKey(privBytes).toString();
 
 const chainId = BigInt(await rpc("eth_chainId"));
-const nonce = BigInt(await rpc("eth_getTransactionCount", [deployer, "pending"]));
-const gasPrice = BigInt(await rpc("eth_gasPrice"));
+let nonce = BigInt(await rpc("eth_getTransactionCount", [deployer, "pending"]));
 const balance = BigInt(await rpc("eth_getBalance", [deployer, "latest"]));
+const explorer = EXPLORERS[chainId] || "";
 
 console.log(`Deployer: ${deployer} | chainId: ${chainId} | balance: ${(Number(balance) / 1e18).toFixed(6)} ETH`);
 
-const data = artifacts.QVaultFactory.bytecode;
-const estGas = BigInt(await rpc("eth_estimateGas", [{ from: deployer, data }]));
-const maxFeePerGas = (gasPrice * 13n) / 10n + 1_000_000n;
-const maxPriorityFeePerGas = 1_000_000n;
+async function deployContract(name, bytecode) {
+  const gasPrice = BigInt(await rpc("eth_gasPrice"));
+  const estGas = BigInt(await rpc("eth_estimateGas", [{ from: deployer, data: bytecode }]));
+  const maxFeePerGas = (gasPrice * 13n) / 10n + 1_000_000n;
+  const maxPriorityFeePerGas = 1_000_000n;
 
-const common = createCustomCommon({ chainId }, Mainnet, { hardfork: Hardfork.Cancun });
-const tx = createFeeMarket1559Tx(
-  {
-    chainId,
-    nonce,
-    maxPriorityFeePerGas,
-    maxFeePerGas,
-    gasLimit: (estGas * 12n) / 10n,
-    data: hexToBytes(data),
-  },
-  { common }
-).sign(privBytes);
+  const common = createCustomCommon({ chainId }, Mainnet, { hardfork: Hardfork.Cancun });
+  const tx = createFeeMarket1559Tx(
+    {
+      chainId,
+      nonce,
+      maxPriorityFeePerGas,
+      maxFeePerGas,
+      gasLimit: (estGas * 12n) / 10n,
+      data: hexToBytes(bytecode),
+    },
+    { common }
+  ).sign(privBytes);
+  nonce += 1n;
 
-const rawHex = bytesToHex(tx.serialize());
-const txHash = await rpc("eth_sendRawTransaction", [rawHex]);
-console.log(`Broadcast QVaultFactory deploy tx: ${txHash}`);
+  const txHash = await rpc("eth_sendRawTransaction", [bytesToHex(tx.serialize())]);
+  console.log(`Broadcast ${name} deploy tx: ${explorer ? `${explorer}/tx/${txHash}` : txHash}`);
 
-for (let i = 0; i < 60; i++) {
-  await new Promise((r) => setTimeout(r, 2000));
-  const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
-  if (receipt) {
-    if (receipt.status !== "0x1") throw new Error("Deployment reverted on-chain");
-    console.log(`QVaultFactory deployed at: ${receipt.contractAddress} (gasUsed=${BigInt(receipt.gasUsed)})`);
-    process.exit(0);
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
+    if (receipt) {
+      if (receipt.status !== "0x1") throw new Error(`${name} deployment reverted on-chain`);
+      const addr = receipt.contractAddress;
+      console.log(
+        `${name} deployed at: ${addr} (gasUsed=${BigInt(receipt.gasUsed)})${
+          explorer ? ` -> ${explorer}/address/${addr}` : ""
+        }`
+      );
+      return addr;
+    }
   }
+  throw new Error(`Timed out waiting for ${name} deployment receipt`);
 }
-throw new Error("Timed out waiting for deployment receipt");
+
+if (only === "all" || only === "factory") {
+  await deployContract("QVaultFactory", artifacts.QVaultFactory.bytecode);
+}
+if (only === "all" || only === "guard") {
+  await deployContract("QVaultSafeGuard", artifacts.QVaultSafeGuard.bytecode);
+}

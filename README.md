@@ -1,15 +1,18 @@
 # QVault
 
-**Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault for Ethereum & EVM Chains.**
+**Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault & Drop-In Safe{Wallet} Guard for Ethereum & EVM Chains.**
 
-QVault protects existing **ETH, USDC, and ERC-20** assets today using **pure hash-based cryptography** (`WOTS+-128 + XMSS` over native EVM `keccak256`) — with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
+Live Web App & Browser WASM Sandbox: **https://qvault.reziiix.com**
+
+QVault protects existing **ETH, USDC, ERC-20**, and **existing Safe{Wallet} multisigs** today using **pure hash-based cryptography** (`WOTS+-128 + XMSS` over native EVM `keccak256`) — with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
 
 - **Pure signature verification:** **47,795 gas** (`verifyView` at `depth=10` / 1,024 leaves) — **~75× cheaper** than pure-Solidity Falcon-512 (~3.6M gas)
+- **NEW in v0.4.0 — Drop-In `Safe{Wallet}` Post-Quantum Guard (`QVaultSafeGuard.sol`):** Multi-Safe singleton implementing Safe v1.3 / v1.4 / v1.5 `ITransactionGuard` (`0xe6d7a83a`) + Safe v1.5 `IModuleGuard` (`0x58401ed8`). Add quantum co-signing to any existing Safe treasury **without migrating a single wei**. Even if 100% of Safe ECDSA owner keys break, attackers cannot drain funds, call `setGuard(0)`, or bypass via modules.
 - **Full end-to-end Commit-Reveal ETH spend:** **120,273 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)
 - **Canonical ERC-4337 v0.7 Account Abstraction:** Built-in `IAccount.validateUserOp` (120,532 gas) for gasless / USDC-sponsored paymasters (Pimlico, Alchemy, Coinbase Paymaster) + atomic `executeBatch` (135,343 gas for ETH + USDC)
 - **Compact signature payload:** **916 bytes** (`560B` WOTS+-128 + `32B` randomizer + `320B` Merkle proof + `4B` leaf index)
-- **Zero-server-trust Browser WASM signer (`qvault.wasm`):** **300 ms** 1,024-leaf tree gen, **0.58 ms** sign locally in Chrome/Safari/Firefox — private keys never leave your browser
-- **Live On-Chain + Instant Sandbox:** Deploy and operate real vaults on **Base Sepolia, Ethereum Sepolia, Base, Arbitrum, Optimism, and Ethereum Mainnet** via MetaMask/Rabby (relayer EOA pays gas only, zero custody authority), with WebCrypto AES-256-GCM backups 100% interoperable with the Rust CLI
+- **Zero-server-trust Browser WASM signer (`qvault.wasm`, 185 KB):** **~293 ms** 1,024-leaf tree gen, **0.53 ms** sign locally in Chrome/Safari/Firefox — private keys never leave your browser
+- **Live On-Chain + Instant Sandbox:** Deploy and operate real vaults or Safe Guards on **Arbitrum Sepolia, Base Sepolia, Ethereum Sepolia, Arbitrum One, Base, Optimism, and Ethereum Mainnet** via MetaMask/Rabby (relayer EOA pays gas only, zero custody authority), with WebCrypto AES-256-GCM backups 100% interoperable with the Rust CLI
 - **PQC Readiness Grade:** **A+ (100/100)** on [`pqradar`](https://github.com/regitxx/pqradar) — 0 Shor-breakable primitives, 0 lattice assumptions
 
 ---
@@ -45,8 +48,12 @@ Verified on real `solc 0.8.28` (`optimizer: 200 runs`, 0 warnings) bytecode runn
 | **XMSS Root Rotation (`rotateRoot`)** | **108,981** | **108,981** | Resets 1,024 fresh leaves at same vault address |
 | **Emergency Quantum Freeze (`emergencyFreeze`)** | **47,874** | **47,874** | Hash-locked panic switch, 0 XMSS leaves spent |
 | **Cold Recovery (`initiateRecovery` / `finalizeRecovery`)** | **199,614 / 52,600** | **199,614 / 52,600** | Separate offline recovery XMSS tree + timelock |
+| **Safe Guard Pure Verify (`verifySafeActionView`)** | **57,023** | **57,023** | Safe{Wallet} v1.3/v1.4/v1.5 PQ co-sign verify |
+| **Safe Guard Co-Approval (`approveSafeTx`)** | **146,331** | **146,331** | Constant gas even for huge MultiSend Safe batches (`dataHash`) |
+| **Safe Guard Emergency Freeze (`emergencyFreeze`)** | **35,783** | **35,783** | Hash-locked instant Safe kill switch (blocks all Safe txs) |
+| **Safe Guard PQ Root Rotation (`rotateRoot`)** | **112,989** | **112,989** | Unfreezes & rotates to fresh 1,024 leaves without moving funds |
 
-Reproduce all **14/14** cross-language Solidity + Rust + Browser WASM EVM tests yourself:
+Reproduce all **20/20** cross-language Solidity + Rust + Browser WASM EVM tests (including the Safe{Wallet} quantum hijack & `IModuleGuard` suite) yourself:
 
 ```bash
 cargo test
@@ -86,6 +93,7 @@ qvault bench --depth 10
 - [`contracts/WOTSPlus128.sol`](contracts/WOTSPlus128.sol) — Yul-optimized pure-Keccak WOTS+-128 + XMSS verifier library
 - [`contracts/QVault.sol`](contracts/QVault.sol) — Full post-quantum smart vault (Commit-Reveal, bitmap burn, root rotation, freeze, cold recovery, EIP-1271, ERC-4337)
 - [`contracts/QVaultFactory.sol`](contracts/QVaultFactory.sol) — Non-circular counterfactual `CREATE2` factory
+- [`contracts/QVaultSafeGuard.sol`](contracts/QVaultSafeGuard.sol) — Multi-Safe singleton Post-Quantum Transaction Guard (`0xe6d7a83a`) & v1.5 Module Guard (`0x58401ed8`)
 - [`src/`](src/) — Pure-Rust Keccak-256, parallel XMSS tree builder, WOTS+-128 signer, ABI calldata encoder, AES-256-GCM keystore, CLI & minimal Web Vault
 - [`evm-verify/`](evm-verify/) — Real `solc 0.8.28` + `@ethereumjs/vm` cross-language verification harness (Cancun & Prague)
 

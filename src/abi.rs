@@ -508,3 +508,258 @@ pub fn encode_validate_user_op_calldata(
     out.extend_from_slice(&uop);
     out
 }
+
+// ---------------------------------------------------------------------------
+// QVaultSafeGuard (Safe{Wallet} v1.3 / v1.4 / v1.5 Transaction & Module Guard)
+// ---------------------------------------------------------------------------
+
+/// Canonical `QVaultSafeGuard.computeSafeFreezeCommitment` — matches Solidity bit-for-bit.
+pub fn compute_safe_freeze_commitment(
+    chain_id: u64,
+    guard_address: &[u8; 20],
+    safe_address: &[u8; 20],
+    vault_salt: &[u8; 32],
+    freeze_secret: &[u8; 32],
+) -> [u8; 32] {
+    keccak256_concat(&[
+        b"QVAULT-SAFE-FREEZE-V1",
+        &u256_be_u64(chain_id),
+        guard_address,
+        safe_address,
+        vault_salt,
+        freeze_secret,
+    ])
+}
+
+/// Canonical `QVaultSafeGuard.hashSafeTxAction` — matches Solidity bit-for-bit.
+#[allow(clippy::too_many_arguments)]
+pub fn hash_safe_tx_action(
+    chain_id: u64,
+    guard_address: &[u8; 20],
+    safe_address: &[u8; 20],
+    root_epoch: u32,
+    safe_nonce: u64,
+    to: &[u8; 20],
+    value_wei: u128,
+    data: &[u8],
+    operation: u8,
+    deadline: u64,
+) -> [u8; 32] {
+    let data_hash = keccak256(data);
+    keccak256_concat(&[
+        b"QVAULT-SAFE-TX-V1",
+        &u256_be_u64(chain_id),
+        guard_address,
+        safe_address,
+        &root_epoch.to_be_bytes(),
+        &u256_be_u64(safe_nonce),
+        to,
+        &u256_be_u128(value_wei),
+        &data_hash,
+        &[operation],
+        &deadline.to_be_bytes(),
+    ])
+}
+
+/// Canonical `QVaultSafeGuard.hashModuleTxAction` — matches Solidity bit-for-bit.
+#[allow(clippy::too_many_arguments)]
+pub fn hash_safe_module_tx_action(
+    chain_id: u64,
+    guard_address: &[u8; 20],
+    safe_address: &[u8; 20],
+    root_epoch: u32,
+    mod_nonce: u64,
+    module_address: &[u8; 20],
+    to: &[u8; 20],
+    value_wei: u128,
+    data: &[u8],
+    operation: u8,
+    deadline: u64,
+) -> [u8; 32] {
+    let data_hash = keccak256(data);
+    keccak256_concat(&[
+        b"QVAULT-SAFE-MOD-V1",
+        &u256_be_u64(chain_id),
+        guard_address,
+        safe_address,
+        &root_epoch.to_be_bytes(),
+        &u256_be_u64(mod_nonce),
+        module_address,
+        to,
+        &u256_be_u128(value_wei),
+        &data_hash,
+        &[operation],
+        &deadline.to_be_bytes(),
+    ])
+}
+
+/// Canonical `QVaultSafeGuard.rotateRoot` action hash — matches Solidity bit-for-bit.
+#[allow(clippy::too_many_arguments)]
+pub fn hash_safe_rotate_action(
+    chain_id: u64,
+    guard_address: &[u8; 20],
+    safe_address: &[u8; 20],
+    root_epoch: u32,
+    new_root: &[u8; 32],
+    new_depth: u8,
+    new_freeze_commitment: &[u8; 32],
+    deadline: u64,
+) -> [u8; 32] {
+    keccak256_concat(&[
+        b"QVAULT-SAFE-ROTATE-V1",
+        &u256_be_u64(chain_id),
+        guard_address,
+        safe_address,
+        &root_epoch.to_be_bytes(),
+        new_root,
+        &[new_depth],
+        new_freeze_commitment,
+        &deadline.to_be_bytes(),
+    ])
+}
+
+/// Encode `QVaultSafeGuard.configureSafe(bytes32,uint8,bytes32,bytes32,uint256,bool)` calldata.
+pub fn encode_safe_configure_calldata(
+    xmss_root: &[u8; 32],
+    tree_depth: u8,
+    vault_salt: &[u8; 32],
+    freeze_commitment: &[u8; 32],
+    min_value_wei: u128,
+    guard_all_calls: bool,
+) -> Vec<u8> {
+    let sel = selector("configureSafe(bytes32,uint8,bytes32,bytes32,uint256,bool)");
+    let mut out = Vec::with_capacity(4 + 192);
+    out.extend_from_slice(&sel);
+    out.extend_from_slice(xmss_root);
+    out.extend_from_slice(&u256_be_u64(tree_depth as u64));
+    out.extend_from_slice(vault_salt);
+    out.extend_from_slice(freeze_commitment);
+    out.extend_from_slice(&u256_be_u128(min_value_wei));
+    out.extend_from_slice(&u256_be_u64(u64::from(guard_all_calls)));
+    out
+}
+
+/// Encode Safe `setGuard(address)` calldata (and `setModuleGuard(address)` helper).
+pub fn encode_safe_set_guard_calldata(guard_address: &[u8; 20]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36);
+    out.extend_from_slice(&selector("setGuard(address)"));
+    out.extend_from_slice(&addr_word(guard_address));
+    out
+}
+
+/// Encode Safe v1.5 `setModuleGuard(address)` calldata.
+pub fn encode_safe_set_module_guard_calldata(guard_address: &[u8; 20]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36);
+    out.extend_from_slice(&selector("setModuleGuard(address)"));
+    out.extend_from_slice(&addr_word(guard_address));
+    out
+}
+
+/// Encode `QVaultSafeGuard.approveSafeTx(address,uint256,address,uint256,bytes32,uint8,uint64,(uint32,bytes32,bytes,bytes32[]))` calldata.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_approve_safe_tx_calldata(
+    safe_address: &[u8; 20],
+    safe_nonce: u64,
+    to: &[u8; 20],
+    value_wei: u128,
+    data: &[u8],
+    operation: u8,
+    deadline: u64,
+    sig: &XmssSignature,
+) -> Vec<u8> {
+    let sel = selector(
+        "approveSafeTx(address,uint256,address,uint256,bytes32,uint8,uint64,(uint32,bytes32,bytes,bytes32[]))",
+    );
+    let data_hash = keccak256(data);
+    let sig_encoded = encode_pq_signature_tuple(sig);
+
+    // 8 head slots = 256 bytes:
+    //   0: safe, 1: safeNonce, 2: to, 3: value, 4: dataHash,
+    //   5: operation, 6: deadline, 7: offset(sig)=256
+    let mut out = Vec::with_capacity(4 + 256 + sig_encoded.len());
+    out.extend_from_slice(&sel);
+    out.extend_from_slice(&addr_word(safe_address));
+    out.extend_from_slice(&u256_be_u64(safe_nonce));
+    out.extend_from_slice(&addr_word(to));
+    out.extend_from_slice(&u256_be_u128(value_wei));
+    out.extend_from_slice(&data_hash);
+    out.extend_from_slice(&u256_be_u64(operation as u64));
+    out.extend_from_slice(&u256_be_u64(deadline));
+    out.extend_from_slice(&u256_be_u64(256));
+    out.extend_from_slice(&sig_encoded);
+    out
+}
+
+/// Encode `QVaultSafeGuard.approveModuleTx(address,uint256,address,address,uint256,bytes32,uint8,uint64,(uint32,bytes32,bytes,bytes32[]))` calldata.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_approve_module_tx_calldata(
+    safe_address: &[u8; 20],
+    mod_nonce: u64,
+    module_address: &[u8; 20],
+    to: &[u8; 20],
+    value_wei: u128,
+    data: &[u8],
+    operation: u8,
+    deadline: u64,
+    sig: &XmssSignature,
+) -> Vec<u8> {
+    let sel = selector(
+        "approveModuleTx(address,uint256,address,address,uint256,bytes32,uint8,uint64,(uint32,bytes32,bytes,bytes32[]))",
+    );
+    let data_hash = keccak256(data);
+    let sig_encoded = encode_pq_signature_tuple(sig);
+
+    // 9 head slots = 288 bytes
+    let mut out = Vec::with_capacity(4 + 288 + sig_encoded.len());
+    out.extend_from_slice(&sel);
+    out.extend_from_slice(&addr_word(safe_address));
+    out.extend_from_slice(&u256_be_u64(mod_nonce));
+    out.extend_from_slice(&addr_word(module_address));
+    out.extend_from_slice(&addr_word(to));
+    out.extend_from_slice(&u256_be_u128(value_wei));
+    out.extend_from_slice(&data_hash);
+    out.extend_from_slice(&u256_be_u64(operation as u64));
+    out.extend_from_slice(&u256_be_u64(deadline));
+    out.extend_from_slice(&u256_be_u64(288));
+    out.extend_from_slice(&sig_encoded);
+    out
+}
+
+/// Encode `QVaultSafeGuard.emergencyFreeze(address,bytes32)` calldata.
+pub fn encode_safe_emergency_freeze_calldata(
+    safe_address: &[u8; 20],
+    freeze_secret: &[u8; 32],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(68);
+    out.extend_from_slice(&selector("emergencyFreeze(address,bytes32)"));
+    out.extend_from_slice(&addr_word(safe_address));
+    out.extend_from_slice(freeze_secret);
+    out
+}
+
+/// Encode `QVaultSafeGuard.rotateRoot(address,bytes32,uint8,bytes32,uint64,(uint32,bytes32,bytes,bytes32[]))` calldata.
+pub fn encode_safe_rotate_root_calldata(
+    safe_address: &[u8; 20],
+    new_root: &[u8; 32],
+    new_depth: u8,
+    new_freeze_commitment: &[u8; 32],
+    deadline: u64,
+    sig: &XmssSignature,
+) -> Vec<u8> {
+    let sel = selector(
+        "rotateRoot(address,bytes32,uint8,bytes32,uint64,(uint32,bytes32,bytes,bytes32[]))",
+    );
+    let sig_encoded = encode_pq_signature_tuple(sig);
+
+    // 6 head slots = 192 bytes
+    let mut out = Vec::with_capacity(4 + 192 + sig_encoded.len());
+    out.extend_from_slice(&sel);
+    out.extend_from_slice(&addr_word(safe_address));
+    out.extend_from_slice(new_root);
+    out.extend_from_slice(&u256_be_u64(new_depth as u64));
+    out.extend_from_slice(new_freeze_commitment);
+    out.extend_from_slice(&u256_be_u64(deadline));
+    out.extend_from_slice(&u256_be_u64(192));
+    out.extend_from_slice(&sig_encoded);
+    out
+}

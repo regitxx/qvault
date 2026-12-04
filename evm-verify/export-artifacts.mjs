@@ -8,7 +8,7 @@ const CONTRACTS_DIR = path.join(ROOT, "contracts");
 const OUT_PATH = path.join(CONTRACTS_DIR, "artifacts.json");
 
 const sources = {};
-for (const file of ["WOTSPlus128.sol", "QVault.sol", "QVaultFactory.sol"]) {
+for (const file of ["WOTSPlus128.sol", "QVault.sol", "QVaultFactory.sol", "QVaultSafeGuard.sol"]) {
   sources[file] = { content: fs.readFileSync(path.join(CONTRACTS_DIR, file), "utf8") };
 }
 
@@ -35,9 +35,11 @@ if (errors.length > 0 || warnings.length > 0) {
 
 const qvault = output.contracts["QVault.sol"]["QVault"];
 const factory = output.contracts["QVaultFactory.sol"]["QVaultFactory"];
+const safeGuard = output.contracts["QVaultSafeGuard.sol"]["QVaultSafeGuard"];
 
 const qvaultBytecode = "0x" + qvault.evm.bytecode.object;
 const factoryBytecode = "0x" + factory.evm.bytecode.object;
+const safeGuardBytecode = "0x" + safeGuard.evm.bytecode.object;
 
 const artifacts = {
   compiler: "solc-0.8.28",
@@ -55,9 +57,15 @@ const artifacts = {
     deployedBytecodeBytes: factory.evm.deployedBytecode.object.length / 2,
     abi: factory.abi,
   },
+  QVaultSafeGuard: {
+    bytecode: safeGuardBytecode,
+    bytecodeSha256: crypto.createHash("sha256").update(safeGuardBytecode).digest("hex"),
+    deployedBytecodeBytes: safeGuard.evm.deployedBytecode.object.length / 2,
+    abi: safeGuard.abi,
+  },
 };
 
 fs.writeFileSync(OUT_PATH, JSON.stringify(artifacts, null, 2) + "\n");
 console.log(
-  `Wrote ${OUT_PATH} (QVault=${artifacts.QVault.deployedBytecodeBytes}B, QVaultFactory=${artifacts.QVaultFactory.deployedBytecodeBytes}B)`
+  `Wrote ${OUT_PATH} (QVault=${artifacts.QVault.deployedBytecodeBytes}B, QVaultFactory=${artifacts.QVaultFactory.deployedBytecodeBytes}B, QVaultSafeGuard=${artifacts.QVaultSafeGuard.deployedBytecodeBytes}B)`
 );
