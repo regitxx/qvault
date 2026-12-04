@@ -50,33 +50,46 @@ library TestWotsSigner {
             randomizer,
             actionHash
         );
-
-        uint128 dVal = uint128(digest);
-        uint256 checksum = 0;
-        for (uint256 i = 0; i < 32; ++i) {
-            uint256 nib = (uint256(dVal) >> ((31 - i) * 4)) & 0xF;
-            checksum += (15 - nib);
-        }
-
-        wotsSig = new bytes(560);
-        for (uint256 i = 0; i < 35; ++i) {
-            uint256 digit;
-            if (i < 32) {
-                digit = (uint256(dVal) >> ((31 - i) * 4)) & 0xF;
-            } else {
-                uint256 csIdx = i - 32;
-                digit = (checksum >> ((2 - csIdx) * 4)) & 0xF;
-            }
-            bytes16 x = _secretKey(t.seed, leafIndex, uint8(i));
-            for (uint256 step = 0; step < digit; ++step) {
-                x = _chainStep(t.domainSeed, leafIndex, uint8(i), uint8(step), x);
-            }
-            _writeBytes16(wotsSig, i * 16, x);
-        }
+        wotsSig = _signWots(t.seed, t.domainSeed, leafIndex, digest);
 
         merkleProof = new bytes32[](2);
         merkleProof[0] = t.leaves[leafIndex ^ 1];
         merkleProof[1] = t.level1[(leafIndex >> 1) ^ 1];
+    }
+
+    function _signWots(
+        bytes32 seed,
+        bytes32 domainSeed,
+        uint32 leafIndex,
+        bytes16 digest
+    ) private pure returns (bytes memory wotsSig) {
+        uint128 dVal = uint128(digest);
+        uint256 checksum = 0;
+        for (uint256 i = 0; i < 32; ++i) {
+            checksum += 15 - ((uint256(dVal) >> ((31 - i) * 4)) & 0xF);
+        }
+
+        wotsSig = new bytes(560);
+        for (uint256 i = 0; i < 35; ++i) {
+            uint256 digit = i < 32
+                ? (uint256(dVal) >> ((31 - i) * 4)) & 0xF
+                : (checksum >> ((2 - (i - 32)) * 4)) & 0xF;
+            bytes16 x = _advanceChain(seed, domainSeed, leafIndex, uint8(i), digit);
+            _writeBytes16(wotsSig, i * 16, x);
+        }
+    }
+
+    function _advanceChain(
+        bytes32 seed,
+        bytes32 domainSeed,
+        uint32 leafIndex,
+        uint8 chainIdx,
+        uint256 steps
+    ) private pure returns (bytes16 x) {
+        x = _secretKey(seed, leafIndex, chainIdx);
+        for (uint256 step = 0; step < steps; ++step) {
+            x = _chainStep(domainSeed, leafIndex, chainIdx, uint8(step), x);
+        }
     }
 
     function _secretKey(bytes32 seed, uint32 leafIndex, uint8 chainIdx) private pure returns (bytes16) {
