@@ -1,6 +1,6 @@
 # QVault
 
-[![CI](https://github.com/regitxx/qvault/actions/workflows/ci.yml/badge.svg)](https://github.com/regitxx/qvault/actions/workflows/ci.yml) [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%2F%20Commercial-18181b)](LICENSE) [![Audit Scope](https://img.shields.io/badge/audit%20scope-1%2C155%20SLOC-18181b)](AUDIT_SCOPE.md)
+[![CI](https://github.com/regitxx/qvault/actions/workflows/ci.yml/badge.svg)](https://github.com/regitxx/qvault/actions/workflows/ci.yml) [![PQC TLS](https://pqradar.reziiix.com/badge/tls?host=qvault.reziiix.com)](https://pqradar.reziiix.com) [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%2F%20Commercial-18181b)](LICENSE) [![Audit Scope](https://img.shields.io/badge/audit%20scope-1%2C155%20SLOC-18181b)](AUDIT_SCOPE.md)
 
 **Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault & Drop-In Safe{Wallet} Guard for Ethereum & EVM Chains.**
 
@@ -8,6 +8,7 @@ Live Web App, Safe Custom App & Browser WASM Sandbox: **https://qvault.reziiix.c
 
 QVault protects existing **ETH, USDC, ERC-20**, and **existing Safe{Wallet} multisigs** today using **pure hash-based cryptography** (`WOTS+-128 + XMSS` over native EVM `keccak256`) — with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
 
+- **Live On-Chain Quantum Exposure & Safe{Wallet} Scanner (NEW in v0.5.0):** Paste any Ethereum, Base, Arbitrum, or Optimism address on `https://qvault.reziiix.com` (no wallet needed) to inspect live `secp256k1` exposure, EIP-7702 delegation root-key risk, Safe{Wallet} `M-of-N` owner exposure, and generate a 1-click `QVaultSafeGuard` Safe Transaction Builder batch for that exact Safe.
 - **Pure signature verification:** **47,795 gas** (`verifyView` at `depth=10` / 1,024 leaves) — **~75× cheaper** than pure-Solidity Falcon-512 (~3.6M gas)
 - **NEW in v0.4.0 — Drop-In `Safe{Wallet}` Post-Quantum Guard (`QVaultSafeGuard.sol`):** Multi-Safe singleton implementing Safe v1.3 / v1.4 / v1.5 `ITransactionGuard` (`0xe6d7a83a`) + Safe v1.5 `IModuleGuard` (`0x58401ed8`). Add quantum co-signing to any existing Safe treasury **without migrating a single wei**. Even if 100% of Safe ECDSA owner keys break, attackers cannot drain funds, call `setGuard(0)`, or bypass via modules.
 - **Full end-to-end Commit-Reveal ETH spend:** **120,273 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)

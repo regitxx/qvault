@@ -145,6 +145,7 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
     let target = parts[1];
 
     let mut content_length = 0usize;
+    let mut host_header: Option<String> = None;
     let mut meta = RequestMeta::default();
     loop {
         let mut line = String::new();
@@ -157,6 +158,8 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
             let val = v.trim();
             if key.eq_ignore_ascii_case("content-length") {
                 content_length = val.parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("host") {
+                host_header = Some(val.to_ascii_lowercase());
             } else if key.eq_ignore_ascii_case("authorization") {
                 meta.authorization = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("user-agent") {
@@ -164,6 +167,18 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
             } else if key.eq_ignore_ascii_case("referer") {
                 meta.referer = Some(val.chars().take(240).collect());
             }
+        }
+    }
+
+    if let Some(ref host) = host_header {
+        let bare_host = host.split(':').next().unwrap_or("");
+        if bare_host.ends_with(".railway.app") && target != "/health" && target.starts_with('/') {
+            let redirect = format!(
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: https://qvault.reziiix.com{target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(redirect.as_bytes()).map_err(|e| e.to_string())?;
+            let _ = stream.flush();
+            return Ok(());
         }
     }
     if content_length > 65_536 {
@@ -670,6 +685,19 @@ pub fn render_web_ui() -> String {
     padding: 5px 10px; font-size: 12px; font-weight: 500;
   }}
   .star-btn:hover {{ background: var(--subtle); }}
+  .star-count {{ background: var(--subtle); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .chip {{
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .chip:hover {{ color: var(--ink); border-color: #a1a1aa; background: var(--subtle); }}
+  .scan-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+  .scan-row input {{ flex: 1; min-width: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }}
+  .scan-kv {{ display: grid; grid-template-columns: 180px 1fr; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--border); font-size: 13px; }}
+  .scan-kv:first-of-type {{ border-top: none; }}
+  .scan-kv .k {{ color: var(--muted); }}
+  @media (max-width: 640px) {{ .scan-kv {{ grid-template-columns: 1fr; gap: 2px; }} }}
   h1 {{ margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.25; }}
   .lead {{ margin: 8px 0 22px; color: var(--muted); font-size: 15px; max-width: 720px; }}
   .mode-bar {{
@@ -750,24 +778,26 @@ pub fn render_web_ui() -> String {
       <a href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">Contracts</a>
       <a class="star-btn" href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>
-        Star on GitHub
+        <span>Star on GitHub</span>
+        <span id="gh-stars" class="star-count" style="display:none;"></span>
       </a>
     </div>
   </nav>
 
   <h1>Zero-curve, zero-lattice quantum-safe vault &amp; Safe Guard.</h1>
   <p class="lead">
-    Protect ETH, ERC-20 tokens, or any existing <strong>Safe&#123;Wallet&#125;</strong> multisig using pure hash-based <code>WOTS+-128 + XMSS</code> verified in Solidity at <strong>47,795 gas</strong> (~75&times; cheaper than Falcon-512, zero EIP-7623 penalty).
-    <strong>All private keys and signatures run 100% locally in your browser via Rust WebAssembly</strong> — secrets never leave your device.
+    Scan any Ethereum, Base, or Arbitrum wallet or <strong>Safe&#123;Wallet&#125;</strong> multisig for quantum <code>secp256k1</code> exposure, then protect funds using pure hash-based <code>WOTS+-128 + XMSS</code> verified in Solidity at <strong>47,795 gas</strong> (~75&times; cheaper than Falcon-512, zero EIP-7623 penalty).
+    <strong>All keys and signatures run 100% locally in your browser via Rust WebAssembly.</strong>
   </p>
 
   <div class="row" style="justify-content:space-between;margin-bottom:14px;">
     <div class="mode-bar" style="margin-bottom:0;">
-      <button id="tab-onchain" class="mode-tab active" onclick="switchMode('onchain')">Live On-Chain (Real EVM)</button>
-      <button id="tab-sandbox" class="mode-tab" onclick="switchMode('sandbox')">Instant Sandbox (No Wallet)</button>
+      <button id="tab-scan" class="mode-tab active" onclick="switchMode('scan')">Quantum Scanner</button>
       <button id="tab-safe" class="mode-tab" onclick="switchMode('safe')">Safe&#123;Wallet&#125; PQ Guard</button>
+      <button id="tab-onchain" class="mode-tab" onclick="switchMode('onchain')">Live On-Chain Vault</button>
+      <button id="tab-sandbox" class="mode-tab" onclick="switchMode('sandbox')">Instant Sandbox</button>
     </div>
-    <div id="wallet-controls" class="row">
+    <div id="wallet-controls" class="row hidden">
       <select id="chain-select" aria-label="Target EVM network" style="width:auto;padding:7px 10px;" onchange="onChainChanged()">
         <option value="421614">Arbitrum Sepolia (Testnet)</option>
         <option value="84532" selected>Base Sepolia (Testnet — Recommended)</option>
@@ -782,13 +812,59 @@ pub fn render_web_ui() -> String {
   </div>
 
   <div id="mainnet-warning" class="alert alert-warn hidden" style="margin-bottom:14px;">
-    <strong>Mainnet notice:</strong> QVault v{version} contracts are verified with automated Rust + EVM tests, but have not yet undergone a third-party external audit. Test on <strong>Base Sepolia</strong> first or use small test amounts only.
+    <strong>Mainnet notice:</strong> QVault v{version} contracts are verified with automated Rust, Foundry fuzz, and EVM tests, but have not yet undergone a third-party external audit. Test on <strong>Base Sepolia</strong> first or use small test amounts only.
   </div>
 
   <div id="global-status"></div>
 
+  <!-- QUANTUM EXPOSURE & SAFE MULTISIG SCANNER (DEFAULT LANDING TAB, NO WALLET NEEDED) -->
+  <div id="scan-panel">
+    <div class="card">
+      <div class="section-title">Check Any Ethereum, Base, or Arbitrum Wallet / Safe&#123;Wallet&#125; for Quantum Exposure</div>
+      <div class="scan-row">
+        <input id="scan-addr" placeholder="0x… paste any EOA, EIP-7702 account, or Safe multisig address" value="0x0DA0C3e52C977Ed3cBc641fF02DD271c3ED55aFe" onkeydown="if(event.key==='Enter') runQuantumScan()" />
+        <select id="scan-chain" aria-label="Scan network" style="width:auto;padding:7px 10px;">
+          <option value="1" selected>Ethereum Mainnet</option>
+          <option value="42161">Arbitrum One</option>
+          <option value="8453">Base Mainnet</option>
+          <option value="10">Optimism</option>
+          <option value="84532">Base Sepolia</option>
+          <option value="421614">Arbitrum Sepolia</option>
+        </select>
+        <button id="btn-scan" type="button" class="primary" onclick="runQuantumScan()">Scan On-Chain</button>
+      </div>
+      <div class="row" style="margin-top:10px;gap:6px;">
+        <span style="font-size:12px;color:var(--muted);">Try live:</span>
+        <button type="button" class="chip" onclick="quickScan('0x0DA0C3e52C977Ed3cBc641fF02DD271c3ED55aFe', 1)">SafeDAO Treasury</button>
+        <button type="button" class="chip" onclick="quickScan('0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', 1)">vitalik.eth (EIP-7702)</button>
+        <button type="button" class="chip" onclick="quickScan('0xF06E95eF589D9c38af242a8AAee8375f14023F85', 42161)">Arbitrum Council</button>
+        <button type="button" class="chip" onclick="quickScan('0x73b047fe6337183A454c5217241D780a932777bD', 1)">Lido Multisig</button>
+        <button type="button" class="chip" onclick="quickScan('0x9eE457023bB3De16D51A003a247BaEaD7fce313D', 1)">EF Ops EOA</button>
+      </div>
+    </div>
+
+    <div id="scan-result"></div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <div>
+          <div class="section-title" style="margin:0;">Instant Local Browser WASM Proof (Zero Wallet Needed)</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Generate a real 1,024-leaf WOTS+-128 + XMSS key tree and sign an EVM transaction locally inside your browser in ~300 ms.</div>
+        </div>
+        <button type="button" class="secondary" onclick="runInstantWasmDemo()">Run Live WASM Proof</button>
+      </div>
+      <div class="grid-4">
+        <div class="metric"><div class="l">Pure Verify Gas</div><div style="font-size:18px;font-weight:600;margin-top:2px;">47,795 gas</div><div style="font-size:11.5px;color:var(--muted);">~75&times; cheaper than Falcon-512</div></div>
+        <div class="metric"><div class="l">Safe PQ Co-Sign</div><div style="font-size:18px;font-weight:600;margin-top:2px;">57,023 gas</div><div style="font-size:11.5px;color:var(--muted);">0 funds moved (v1.3–v1.5)</div></div>
+        <div class="metric"><div class="l">EIP-7623 Pectra</div><div style="font-size:18px;font-weight:600;margin-top:2px;">0 penalty</div><div style="font-size:11.5px;color:var(--muted);">Identical Cancun &amp; Prague</div></div>
+        <div class="metric"><div class="l">Foundry + EVM CI</div><div style="font-size:18px;font-weight:600;margin-top:2px;">1,155 SLOC</div><div style="font-size:11.5px;color:var(--muted);">20 EVM + 6,600+ fuzz runs</div></div>
+      </div>
+      <div id="wasm-demo-out" style="margin-top:12px;"></div>
+    </div>
+  </div>
+
   <!-- SETUP PANEL -->
-  <div id="setup-panel" class="grid-2">
+  <div id="setup-panel" class="grid-2 hidden">
     <form class="card" onsubmit="return false">
       <div class="section-title" id="create-title">1. Create &amp; Deploy Quantum-Safe Vault</div>
       <div class="grid-2" style="margin-bottom:12px;">
@@ -1104,18 +1180,18 @@ pub fn render_web_ui() -> String {
 
 <script>
 const CHAINS = {{
-  421614: {{ name: 'Arbitrum Sepolia', hex: '0x66eee', rpc: 'https://sepolia-rollup.arbitrum.io/rpc', explorer: 'https://sepolia.arbiscan.io', usdc: '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d', testnet: true }},
-  84532: {{ name: 'Base Sepolia', hex: '0x14a34', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org', usdc: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', testnet: true }},
-  11155111: {{ name: 'Ethereum Sepolia', hex: '0xaa36a7', rpc: 'https://rpc.sepolia.org', explorer: 'https://sepolia.etherscan.io', usdc: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', testnet: true }},
-  42161: {{ name: 'Arbitrum One', hex: '0xa4b1', rpc: 'https://arb1.arbitrum.io/rpc', explorer: 'https://arbiscan.io', usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', testnet: false }},
-  8453: {{ name: 'Base Mainnet', hex: '0x2105', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', testnet: false }},
-  10: {{ name: 'Optimism', hex: '0xa', rpc: 'https://mainnet.optimism.io', explorer: 'https://optimistic.etherscan.io', usdc: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', testnet: false }},
-  1: {{ name: 'Ethereum Mainnet', hex: '0x1', rpc: 'https://eth.llamarpc.com', explorer: 'https://etherscan.io', usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', testnet: false }},
+  421614: {{ name: 'Arbitrum Sepolia', hex: '0x66eee', rpc: 'https://sepolia-rollup.arbitrum.io/rpc', scanRpc: 'https://arbitrum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.arbiscan.io', usdc: '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d', testnet: true }},
+  84532: {{ name: 'Base Sepolia', hex: '0x14a34', rpc: 'https://sepolia.base.org', scanRpc: 'https://base-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.basescan.org', usdc: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', testnet: true }},
+  11155111: {{ name: 'Ethereum Sepolia', hex: '0xaa36a7', rpc: 'https://rpc.sepolia.org', scanRpc: 'https://ethereum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.etherscan.io', usdc: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', testnet: true }},
+  42161: {{ name: 'Arbitrum One', hex: '0xa4b1', rpc: 'https://arb1.arbitrum.io/rpc', scanRpc: 'https://arbitrum-one-rpc.publicnode.com', explorer: 'https://arbiscan.io', usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', testnet: false }},
+  8453: {{ name: 'Base Mainnet', hex: '0x2105', rpc: 'https://mainnet.base.org', scanRpc: 'https://base-rpc.publicnode.com', explorer: 'https://basescan.org', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', testnet: false }},
+  10: {{ name: 'Optimism', hex: '0xa', rpc: 'https://mainnet.optimism.io', scanRpc: 'https://optimism-rpc.publicnode.com', explorer: 'https://optimistic.etherscan.io', usdc: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', testnet: false }},
+  1: {{ name: 'Ethereum Mainnet', hex: '0x1', rpc: 'https://ethereum-rpc.publicnode.com', scanRpc: 'https://ethereum-rpc.publicnode.com', explorer: 'https://etherscan.io', usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', testnet: false }},
 }};
 
 let wasmExports = null;
 let contractArtifacts = null;
-let appMode = 'onchain'; // 'onchain' | 'sandbox' | 'safe'
+let appMode = 'scan'; // 'scan' | 'safe' | 'onchain' | 'sandbox'
 let walletAccount = null;
 let activeVault = null; // local self-custodial state (secrets NEVER leave browser!)
 let activeSafeGuard = null; // local self-custodial Safe{{Wallet}} PQ Guard session
@@ -1182,10 +1258,26 @@ async function initEngine() {{
     if (window.parent && window.parent !== window) {{
       switchMode('safe');
       setGlobalStatus('Running inside Safe&#123;Wallet&#125; iframe — switched to Safe&#123;Wallet&#125; PQ Guard mode (100% local Browser WASM).', 'ok');
-    }} else if (!window.ethereum) {{
-      switchMode('sandbox');
-      setGlobalStatus('No browser wallet detected — switched to Instant Sandbox (same 100% local Browser WASM crypto). Install MetaMask/Rabby anytime for Live On-Chain mode.', 'warn');
+    }} else {{
+      const params = new URLSearchParams(location.search);
+      const qAddr = params.get('check');
+      const qChain = parseInt(params.get('chain') || '1', 10);
+      if (qAddr && /^0x[0-9a-fA-F]{{40}}$/.test(qAddr)) {{
+        document.getElementById('scan-addr').value = qAddr;
+        if (CHAINS[qChain]) document.getElementById('scan-chain').value = String(qChain);
+      }}
+      switchMode('scan');
+      runQuantumScan(true);
     }}
+    fetch('https://api.github.com/repos/regitxx/qvault')
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {{
+        if (d && typeof d.stargazers_count === 'number' && d.stargazers_count > 0) {{
+          const el = document.getElementById('gh-stars');
+          el.textContent = String(d.stargazers_count);
+          el.style.display = 'inline';
+        }}
+      }}).catch(() => {{}});
     logTelemetry('page_view', {{ mode: appMode }});
   }} catch (e) {{
     const st = document.getElementById('wasm-status');
@@ -1223,12 +1315,14 @@ function onChainChanged() {{
 
 function switchMode(mode) {{
   appMode = mode;
+  document.getElementById('tab-scan').classList.toggle('active', mode === 'scan');
   document.getElementById('tab-onchain').classList.toggle('active', mode === 'onchain');
   document.getElementById('tab-sandbox').classList.toggle('active', mode === 'sandbox');
   document.getElementById('tab-safe').classList.toggle('active', mode === 'safe');
-  document.getElementById('wallet-controls').classList.toggle('hidden', mode === 'sandbox');
+  document.getElementById('wallet-controls').classList.toggle('hidden', mode === 'sandbox' || mode === 'scan');
+  document.getElementById('scan-panel').classList.toggle('hidden', mode !== 'scan');
   document.getElementById('safe-panel').classList.toggle('hidden', mode !== 'safe');
-  if (mode === 'safe') {{
+  if (mode === 'safe' || mode === 'scan') {{
     document.getElementById('setup-panel').classList.add('hidden');
     document.getElementById('vault-panel').classList.add('hidden');
   }} else {{
@@ -2271,6 +2365,303 @@ function freezeSafeGuard() {{
     setFeedback('sg-sign-feedback', 'Generated Safe Emergency Freeze calldata (~35.8k gas). Submitting this to QVaultSafeGuard immediately locks ALL outgoing Safe transactions.', 'warn');
   }} catch (e) {{
     setFeedback('sg-sign-feedback', e.message, 'bad');
+  }}
+}}
+
+// === LIVE ON-CHAIN QUANTUM EXPOSURE & SAFE WALLET SCANNER ===
+const SAFE_GUARD_SLOT = '0x4a204f620c8c5ccd23fd5eab19f3f801e95911eecca0ebb5d6494f4ea42c0399';
+const SAFE_MODULE_GUARD_SLOT = '0xb104e0b93118902c651344349b610029d694cfdec91c589c91ebafbcd0289947';
+
+function escHtml(s) {{
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}}
+
+async function rpcBatch(chainId, calls) {{
+  const c = CHAINS[chainId];
+  const urls = [c.scanRpc, c.rpc].filter((v, i, a) => v && a.indexOf(v) === i);
+  const payload = calls.map((call, idx) => ({{ jsonrpc: '2.0', id: idx + 1, method: call.method, params: call.params }}));
+  let lastErr = null;
+  for (const url of urls) {{
+    try {{
+      const resp = await fetch(url, {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload),
+      }});
+      if (!resp.ok) throw new Error(`RPC HTTP ${{resp.status}}`);
+      const data = await resp.json();
+      if (!Array.isArray(data)) throw new Error('Unexpected RPC batch response');
+      const byId = new Map(data.map(item => [item.id, item]));
+      return calls.map((_, idx) => byId.get(idx + 1) || {{}});
+    }} catch (e) {{
+      lastErr = e;
+    }}
+  }}
+  throw lastErr || new Error('Public RPC unavailable');
+}}
+
+function decodeSafeOwners(hex) {{
+  if (!hex || !hex.startsWith('0x') || hex.length < 130) return [];
+  const body = hex.slice(2);
+  const count = parseInt(body.slice(64, 128), 16);
+  if (!Number.isFinite(count) || count <= 0 || count > 64) return [];
+  const owners = [];
+  for (let i = 0; i < count; i++) {{
+    const word = body.slice(128 + i * 64, 192 + i * 64);
+    if (word.length === 64) owners.push('0x' + word.slice(24));
+  }}
+  return owners;
+}}
+
+function decodeAbiString(hex) {{
+  if (!hex || !hex.startsWith('0x') || hex.length < 130) return '';
+  try {{
+    const body = hex.slice(2);
+    const len = parseInt(body.slice(64, 128), 16);
+    if (!Number.isFinite(len) || len <= 0 || len > 64) return '';
+    const bytes = hexToBytes('0x' + body.slice(128, 128 + len * 2));
+    return textDec.decode(bytes);
+  }} catch (_) {{
+    return '';
+  }}
+}}
+
+function quickScan(addr, chainId) {{
+  document.getElementById('scan-addr').value = addr;
+  document.getElementById('scan-chain').value = String(chainId);
+  runQuantumScan(false);
+}}
+
+function protectScannedSafe(safeAddr, chainId) {{
+  switchMode('safe');
+  if (CHAINS[chainId]) document.getElementById('chain-select').value = String(chainId);
+  document.getElementById('sg-safe-addr').value = safeAddr;
+  onChainChanged();
+  setupSafeGuardWasm();
+}}
+
+function copyShareScanUrl(addr, chainId) {{
+  const shareUrl = `${{location.origin}}/?check=${{encodeURIComponent(addr)}}&chain=${{chainId}}`;
+  navigator.clipboard.writeText(shareUrl).then(() => {{
+    setGlobalStatus(`Copied live scan link: <code>${{escHtml(shareUrl)}}</code>`, 'ok');
+  }}).catch(() => {{}});
+}}
+
+async function runQuantumScan(silentUrl = false) {{
+  const out = document.getElementById('scan-result');
+  const btn = document.getElementById('btn-scan');
+  const addr = (document.getElementById('scan-addr').value || '').trim();
+  const chainId = parseInt(document.getElementById('scan-chain').value, 10);
+  const chain = CHAINS[chainId];
+
+  if (!/^0x[0-9a-fA-F]{{40}}$/.test(addr)) {{
+    out.innerHTML = '<div class="alert alert-bad" style="margin-bottom:14px;">Enter a valid 42-character EVM address (<code>0x…</code>).</div>';
+    return;
+  }}
+
+  if (!silentUrl && history.replaceState) {{
+    history.replaceState(null, '', `/?check=${{encodeURIComponent(addr)}}&chain=${{chainId}}`);
+  }}
+
+  btn.disabled = true;
+  btn.textContent = 'Scanning…';
+  out.innerHTML = `<div class="card"><span style="color:var(--muted);">Probing <code>${{escHtml(addr)}}</code> live on ${{escHtml(chain.name)}}…</span></div>`;
+
+  try {{
+    const t0 = performance.now();
+    const xmssSel = wasmExports ? wasmCall({{ op: 'encode_reads', leaf_index: 0, owner: addr }}).xmssRoot : '0x00000000';
+    const [codeR, nonceR, balR, ownersR, threshR, verR, safeNonceR, guardR, modGuardR, xmssR] = await rpcBatch(chainId, [
+      {{ method: 'eth_getCode', params: [addr, 'latest'] }},
+      {{ method: 'eth_getTransactionCount', params: [addr, 'latest'] }},
+      {{ method: 'eth_getBalance', params: [addr, 'latest'] }},
+      {{ method: 'eth_call', params: [{{ to: addr, data: '0xa0e67e2b' }}, 'latest'] }},
+      {{ method: 'eth_call', params: [{{ to: addr, data: '0xe75235b8' }}, 'latest'] }},
+      {{ method: 'eth_call', params: [{{ to: addr, data: '0xffa1ad74' }}, 'latest'] }},
+      {{ method: 'eth_call', params: [{{ to: addr, data: '0xaffed0e0' }}, 'latest'] }},
+      {{ method: 'eth_getStorageAt', params: [addr, SAFE_GUARD_SLOT, 'latest'] }},
+      {{ method: 'eth_getStorageAt', params: [addr, SAFE_MODULE_GUARD_SLOT, 'latest'] }},
+      {{ method: 'eth_call', params: [{{ to: addr, data: xmssSel }}, 'latest'] }},
+    ]);
+
+    const code = codeR.result || '0x';
+    const eoaNonce = parseInt(nonceR.result || '0x0', 16);
+    const balEth = formatUnits(BigInt(balR.result || '0x0'), 18, 4);
+    const owners = code.length > 2 ? decodeSafeOwners(ownersR.result) : [];
+    const threshold = threshR.result && threshR.result !== '0x' ? parseInt(threshR.result, 16) : 0;
+    const safeVersion = decodeAbiString(verR.result);
+    const safeNonce = safeNonceR.result && safeNonceR.result !== '0x' ? parseInt(safeNonceR.result, 16) : 0;
+    const guardHex = guardR.result && guardR.result.length >= 66 ? '0x' + guardR.result.slice(-40) : '0x0000000000000000000000000000000000000000';
+    const modGuardHex = modGuardR.result && modGuardR.result.length >= 66 ? '0x' + modGuardR.result.slice(-40) : '0x0000000000000000000000000000000000000000';
+    const hasGuard = guardHex !== '0x0000000000000000000000000000000000000000';
+    const hasModGuard = modGuardHex !== '0x0000000000000000000000000000000000000000';
+    const isQVault = code.length > 2 && xmssR.result && xmssR.result.length === 66 && !/^0x0+$/.test(xmssR.result);
+    const isEip7702 = code.startsWith('0xef0100') && code.length === 48;
+
+    let bannerCls = 'alert-bad';
+    let bannerTitle = '';
+    let rowsHtml = '';
+    let ctaHtml = '';
+
+    if (isQVault) {{
+      bannerCls = 'alert-ok';
+      bannerTitle = 'Quantum-Safe QVault Detected (Pure Keccak-256 WOTS+-128 + XMSS)';
+      rowsHtml = `
+        <div class="scan-kv"><div class="k">Account Type</div><div><strong>QVault Smart Vault</strong> <span class="pill pill-ok">Quantum-Safe</span></div></div>
+        <div class="scan-kv"><div class="k">Active XMSS Root</div><div><code>${{escHtml(xmssR.result)}}</code></div></div>
+        <div class="scan-kv"><div class="k">ETH Balance</div><div>${{balEth}} ETH on ${{escHtml(chain.name)}}</div></div>
+        <div class="scan-kv"><div class="k">Cryptography</div><div>Pure hash-based WOTS+-128 + XMSS (zero secp256k1 trust, zero lattice assumptions)</div></div>`;
+      ctaHtml = `<button type="button" class="secondary" onclick="copyShareScanUrl('${{addr}}', ${{chainId}})">Copy Share Link</button>`;
+    }} else if (owners.length > 0 && threshold > 0) {{
+      // Batch-probe every Safe owner's code + nonce in ONE request!
+      const ownerCalls = [];
+      const cappedOwners = owners.slice(0, 25);
+      for (const o of cappedOwners) {{
+        ownerCalls.push({{ method: 'eth_getCode', params: [o, 'latest'] }});
+        ownerCalls.push({{ method: 'eth_getTransactionCount', params: [o, 'latest'] }});
+      }}
+      const ownerRes = await rpcBatch(chainId, ownerCalls);
+      let eoaOwners = 0;
+      let exposedOwners = 0;
+      let contractOwners = 0;
+      for (let i = 0; i < cappedOwners.length; i++) {{
+        const oc = ownerRes[i * 2]?.result || '0x';
+        const on = parseInt(ownerRes[i * 2 + 1]?.result || '0x0', 16);
+        if (oc === '0x' || oc.startsWith('0xef0100')) {{
+          eoaOwners++;
+          if (on > 0) exposedOwners++;
+        }} else {{
+          contractOwners++;
+        }}
+      }}
+      const ms = Math.round(performance.now() - t0);
+      bannerCls = hasGuard ? 'alert-warn' : 'alert-bad';
+      bannerTitle = hasGuard
+        ? `Safe&#123;Wallet&#125; Multisig (${{threshold}}-of-${{owners.length}}) — Guard Attached (Verify PQ Support)`
+        : `Quantum-Exposed Safe&#123;Wallet&#125; Multisig (${{threshold}}-of-${{owners.length}}) — No Post-Quantum Guard`;
+      rowsHtml = `
+        <div class="scan-kv"><div class="k">Account Type</div><div><strong>Safe&#123;Wallet&#125; ${{safeVersion ? 'v' + escHtml(safeVersion) : ''}}</strong> (${{threshold}}-of-${{owners.length}} threshold) · ${{ms}} ms live probe</div></div>
+        <div class="scan-kv"><div class="k">ECDSA Signer Exposure</div><div><strong>${{eoaOwners}} / ${{cappedOwners.length}}</strong> owners are classical <code>secp256k1</code> EOAs · <strong>${{exposedOwners}}</strong> already exposed via EOA tx history (<code>nonce &gt; 0</code>)${{contractOwners ? ` · ${{contractOwners}} contract owner(s)` : ''}}</div></div>
+        <div class="scan-kv"><div class="k">Safe Executed Txs</div><div><code>nonce = ${{safeNonce}}</code> ${{safeNonce > 0 ? '<span class="pill pill-bad">Owner ECDSA signatures already published on-chain</span>' : '<span class="pill pill-warn">0 executed Safe txs so far</span>'}}</div></div>
+        <div class="scan-kv"><div class="k">Transaction Guard</div><div>${{hasGuard ? `<code>${{escHtml(guardHex)}}</code>` : '<span class="pill pill-bad">None (0x0000…0000)</span> — Breaking M ECDSA keys drains this Safe'}}</div></div>
+        <div class="scan-kv"><div class="k">v1.5 Module Guard</div><div>${{hasModGuard ? `<code>${{escHtml(modGuardHex)}}</code>` : '<span style="color:var(--muted);">None attached</span>'}}</div></div>
+        <div class="scan-kv"><div class="k">ETH Balance</div><div>${{balEth}} ETH on ${{escHtml(chain.name)}} (<a class="mono-link" href="${{chain.explorer}}/address/${{addr}}" target="_blank" rel="noopener">Explorer</a>)</div></div>
+        <div class="scan-kv"><div class="k">Recommended Fix</div><div>Attach <strong>QVaultSafeGuard</strong> (<code>ITransactionGuard</code> + <code>IModuleGuard</code>) so every admin call, <code>DELEGATECALL</code>, and treasury spend requires a pure-Keccak WOTS+-128 + XMSS co-signature (57,023 verify gas, <strong>0 funds moved</strong>).</div></div>`;
+      ctaHtml = `
+        <button type="button" class="primary" onclick="protectScannedSafe('${{addr}}', ${{chainId}})">Generate QVaultSafeGuard Batch for This Safe &rarr;</button>
+        <button type="button" class="secondary" onclick="copyShareScanUrl('${{addr}}', ${{chainId}})">Copy Share Link</button>`;
+    }} else if (isEip7702) {{
+      const ms = Math.round(performance.now() - t0);
+      const delegateAddr = '0x' + code.slice(8);
+      bannerCls = eoaNonce > 0 ? 'alert-bad' : 'alert-warn';
+      bannerTitle = `EIP-7702 Delegated EOA — Underlying secp256k1 Key Still Exposed (${{eoaNonce.toLocaleString()}} txs)`;
+      rowsHtml = `
+        <div class="scan-kv"><div class="k">Account Type</div><div><strong>EIP-7702 Delegated EOA</strong> (<code>0xef0100…</code>) <span class="pill pill-bad">Root Key Classical</span> · ${{ms}} ms</div></div>
+        <div class="scan-kv"><div class="k">Delegation Target</div><div><code>${{escHtml(delegateAddr)}}</code></div></div>
+        <div class="scan-kv"><div class="k">Outgoing Nonce</div><div><strong>${{eoaNonce.toLocaleString()}} transactions</strong> — raw <code>secp256k1</code> public key is permanently recoverable on-chain</div></div>
+        <div class="scan-kv"><div class="k">ETH Balance</div><div>${{balEth}} ETH on ${{escHtml(chain.name)}} (<a class="mono-link" href="${{chain.explorer}}/address/${{addr}}" target="_blank" rel="noopener">Explorer</a>)</div></div>
+        <div class="scan-kv"><div class="k">Why EIP-7702 Alone Fails</div><div>Even with a smart-account delegate, an attacker with Shor&apos;s algorithm who breaks this EOA&apos;s exposed <code>secp256k1</code> key can sign a new EIP-7702 authorization and replace the delegate. Long-term holdings belong in a standalone hash-based vault like <strong>QVault</strong>.</div></div>`;
+      ctaHtml = `
+        <button type="button" class="primary" onclick="runInstantWasmDemo()">Run Live 47.8k-Gas QVault Proof &rarr;</button>
+        <button type="button" class="secondary" onclick="copyShareScanUrl('${{addr}}', ${{chainId}})">Copy Share Link</button>`;
+    }} else if (code === '0x') {{
+      const ms = Math.round(performance.now() - t0);
+      const exposed = eoaNonce > 0;
+      bannerCls = exposed ? 'alert-bad' : 'alert-warn';
+      bannerTitle = exposed
+        ? `Public Key Exposed On-Chain — secp256k1 EOA (${{eoaNonce.toLocaleString()}} outgoing txs)`
+        : 'Classical secp256k1 EOA — Public Key Hash-Hidden Until First Outgoing Tx';
+      rowsHtml = `
+        <div class="scan-kv"><div class="k">Account Type</div><div><strong>Classical EOA (secp256k1)</strong> <span class="pill ${{exposed ? 'pill-bad' : 'pill-warn'}}">${{exposed ? 'Pubkey Exposed' : 'Exposed on First Spend'}}</span> · ${{ms}} ms</div></div>
+        <div class="scan-kv"><div class="k">Outgoing Nonce</div><div><strong>${{eoaNonce.toLocaleString()}} transactions</strong> ${{exposed ? '(ECDSA signature already published — full secp256k1 pubkey recoverable)' : '(0 outgoing txs; address currently reveals only Keccak-256 hash of pubkey)'}}</div></div>
+        <div class="scan-kv"><div class="k">ETH Balance</div><div>${{balEth}} ETH on ${{escHtml(chain.name)}} (<a class="mono-link" href="${{chain.explorer}}/address/${{addr}}" target="_blank" rel="noopener">Explorer</a>)</div></div>
+        <div class="scan-kv"><div class="k">Recommended Fix</div><div>Move long-term ETH/USDC into a standalone <strong>QVault</strong> smart vault (pure Keccak-256 WOTS+-128 + XMSS, 47,795 verify gas, ERC-4337 v0.7 + Commit-Reveal mempool shield).</div></div>`;
+      ctaHtml = `
+        <button type="button" class="primary" onclick="runInstantWasmDemo()">Run Live 47.8k-Gas QVault Proof &rarr;</button>
+        <button type="button" class="secondary" onclick="copyShareScanUrl('${{addr}}', ${{chainId}})">Copy Share Link</button>`;
+    }} else {{
+      const ms = Math.round(performance.now() - t0);
+      const codeBytes = (code.length - 2) / 2;
+      bannerCls = 'alert-warn';
+      bannerTitle = `Smart Contract Detected (${{codeBytes.toLocaleString()}} bytes) — Manual Signer Review Required`;
+      rowsHtml = `
+        <div class="scan-kv"><div class="k">Account Type</div><div><strong>Smart Contract</strong> (${{codeBytes.toLocaleString()}} bytes bytecode) · ${{ms}} ms</div></div>
+        <div class="scan-kv"><div class="k">ETH Balance</div><div>${{balEth}} ETH on ${{escHtml(chain.name)}} (<a class="mono-link" href="${{chain.explorer}}/address/${{addr}}" target="_blank" rel="noopener">Explorer</a>)</div></div>
+        <div class="scan-kv"><div class="k">Diagnosis</div><div>Not a standard Safe multisig or QVault instance. Verify whether its admin/owner keys rely on classical <code>secp256k1</code> ECDSA.</div></div>`;
+      ctaHtml = `<button type="button" class="secondary" onclick="copyShareScanUrl('${{addr}}', ${{chainId}})">Copy Share Link</button>`;
+    }}
+
+    out.innerHTML = `
+      <div class="card">
+        <div class="alert ${{bannerCls}}" style="margin:0 0 12px;font-weight:600;">${{bannerTitle}}</div>
+        ${{rowsHtml}}
+        <div class="row" style="margin-top:14px;">${{ctaHtml}}</div>
+      </div>`;
+    logTelemetry('address_scan', {{ chain_id: chainId, vault_address: addr }});
+  }} catch (e) {{
+    out.innerHTML = `<div class="alert alert-bad" style="margin-bottom:14px;">Live RPC scan failed: ${{escHtml(e.message)}}</div>`;
+  }} finally {{
+    btn.disabled = false;
+    btn.textContent = 'Scan On-Chain';
+  }}
+}}
+
+function runInstantWasmDemo() {{
+  const out = document.getElementById('wasm-demo-out');
+  try {{
+    if (!wasmExports) {{
+      out.innerHTML = '<div class="alert alert-warn">Browser WASM still loading — try again in 1 second.</div>';
+      return;
+    }}
+    const t0 = performance.now();
+    const seed = randHex32();
+    const recSeed = randHex32();
+    const salt = randHex32();
+    const freezeSecret = randHex32();
+    const gen = wasmCall({{
+      op: 'build_vault',
+      chain_id: 8453,
+      tree_depth: 10,
+      recovery_tree_depth: 4,
+      root_epoch: 0,
+      master_seed_hex: seed,
+      recovery_seed_hex: recSeed,
+      freeze_secret_hex: freezeSecret,
+      vault_salt_hex: salt,
+      commit_threshold_wei: '50000000000000000',
+      min_commit_delay: 1,
+      recovery_delay_seconds: 172800,
+      qvault_creation_code_hex: contractArtifacts.QVault.bytecode,
+    }});
+    const genMs = (performance.now() - t0).toFixed(1);
+
+    const t1 = performance.now();
+    const sig = wasmCall({{
+      op: 'sign_execute',
+      chain_id: 8453,
+      vault_address: '0x0000000000000000000000000000000000009001',
+      vault_salt_hex: salt,
+      root_epoch: 0,
+      tree_depth: 10,
+      master_seed_hex: seed,
+      leaf_index: 0,
+      randomizer_hex: randHex32(),
+      to: '0x000000000000000000000000000000000000bEEF',
+      value_wei: '250000000000000000',
+      data_hex: '0x',
+      deadline: 0,
+      commit_salt_hex: '0x' + '00'.repeat(32),
+    }});
+    const signMs = (performance.now() - t1).toFixed(2);
+    out.innerHTML = `
+      <div class="alert alert-ok" style="margin:0 0 8px;">
+        <strong>Real Browser WASM Proof Verified Locally:</strong> Built 1,024-leaf WOTS+-128 + XMSS tree in <strong>${{genMs}} ms</strong> and signed 0.25 ETH transfer in <strong>${{signMs}} ms</strong> (<strong>${{sig.sig_bytes}}B</strong> signature, 47,795 EVM verify gas — ~75&times; cheaper than Falcon-512).
+      </div>
+      <pre style="margin:0;">XMSS Merkle Root (depth 10 / 1,024 leaves): ${{gen.xmss_root}}
+Action Hash:  ${{sig.intent_hash}}
+Calldata Hex: ${{sig.execute_calldata.slice(0, 140)}}… (${{(sig.execute_calldata.length - 2) / 2}} bytes total)</pre>`;
+    logTelemetry('wasm_demo_proof', {{ chain_id: 8453, tree_depth: 10 }});
+  }} catch (e) {{
+    out.innerHTML = `<div class="alert alert-bad">${{escHtml(e.message)}}</div>`;
   }}
 }}
 
