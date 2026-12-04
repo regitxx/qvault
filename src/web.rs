@@ -183,7 +183,7 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> Result<(), Stri
 
 fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Result<(), String> {
     let hdr = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: X-Requested-With, content-type, Authorization\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         resp.status,
         resp.status_text,
         resp.content_type,
@@ -210,6 +210,32 @@ pub fn route_request_with_meta(
 ) -> HttpResponse {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match (method, path) {
+        ("OPTIONS", _) => HttpResponse {
+            status: 204,
+            status_text: "No Content",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: "public, max-age=3600",
+            body: Vec::new(),
+        },
+        ("GET", "/manifest.json") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "application/json; charset=utf-8",
+            cache_control: "public, max-age=3600",
+            body: serde_json::to_vec_pretty(&json!({
+                "name": "QVault Post-Quantum Safe Guard",
+                "description": "Zero-curve, zero-lattice WOTS+-128 + XMSS post-quantum smart vault & drop-in Safe{Wallet} Guard (47.8k verify gas, local Browser WASM).",
+                "iconPath": "safe-icon.svg"
+            }))
+            .unwrap_or_default(),
+        },
+        ("GET", "/safe-icon.svg") => HttpResponse {
+            status: 200,
+            status_text: "OK",
+            content_type: "image/svg+xml",
+            cache_control: "public, max-age=86400",
+            body: br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#18181b"/><text x="64" y="86" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-weight="700" font-size="72" fill="#ffffff">Q</text></svg>"##.to_vec(),
+        },
         ("GET", "/") => HttpResponse::ok_html(render_web_ui()),
         ("HEAD", "/") => HttpResponse {
             status: 200,
@@ -1085,7 +1111,10 @@ async function initEngine() {{
     const st = document.getElementById('wasm-status');
     st.textContent = `Browser WASM Ready (${{Math.round(wasmBuf.byteLength / 1024)}} KB)`;
     st.className = 'pill pill-ok';
-    if (!window.ethereum) {{
+    if (window.parent && window.parent !== window) {{
+      switchMode('safe');
+      setGlobalStatus('Running inside Safe&#123;Wallet&#125; iframe — switched to Safe&#123;Wallet&#125; PQ Guard mode (100% local Browser WASM).', 'ok');
+    }} else if (!window.ethereum) {{
       switchMode('sandbox');
       setGlobalStatus('No browser wallet detected — switched to Instant Sandbox (same 100% local Browser WASM crypto). Install MetaMask/Rabby anytime for Live On-Chain mode.', 'warn');
     }}

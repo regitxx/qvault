@@ -1,6 +1,6 @@
 [package]
 name = "qvault"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault — Compact WOTS+-128 + XMSS Smart Account, Commit-Reveal Anti-Frontrunning, Encrypted Keystore, CLI & Minimal Web UI"
 repository = "https://github.com/regitxx/qvault"
