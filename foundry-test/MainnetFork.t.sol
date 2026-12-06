@@ -259,24 +259,26 @@ contract MainnetForkIntegrationTest is TestBase {
         return ICanonicalSafe(proxy);
     }
 
-    function _signRealSafe(
-        ICanonicalSafe safe,
-        address to,
-        uint256 value,
-        bytes memory data,
-        uint8 operation
-    ) internal view returns (bytes memory) {
+    struct SafeCall {
+        address to;
+        uint256 value;
+        bytes data;
+        uint8 operation;
+    }
+
+    function _signRealSafe(ICanonicalSafe safe, SafeCall memory c) internal view returns (bytes memory) {
+        uint256 n = safe.nonce();
         bytes32 txHash = safe.getTransactionHash(
-            to,
-            value,
-            data,
-            operation,
+            c.to,
+            c.value,
+            c.data,
+            c.operation,
             0,
             0,
             0,
             address(0),
             address(0),
-            safe.nonce()
+            n
         );
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, txHash);
         return abi.encodePacked(r, s, v);
@@ -290,12 +292,13 @@ contract MainnetForkIntegrationTest is TestBase {
         uint8 operation,
         bool shouldRevert
     ) internal {
-        bytes memory sig = _signRealSafe(safe, to, value, data, operation);
+        SafeCall memory c = SafeCall(to, value, data, operation);
+        bytes memory sig = _signRealSafe(safe, c);
         if (shouldRevert) {
             vm.expectRevert();
-            safe.execTransaction(to, value, data, operation, 0, 0, 0, address(0), payable(address(0)), sig);
+            safe.execTransaction(c.to, c.value, c.data, c.operation, 0, 0, 0, address(0), payable(address(0)), sig);
         } else {
-            bool ok = safe.execTransaction(to, value, data, operation, 0, 0, 0, address(0), payable(address(0)), sig);
+            bool ok = safe.execTransaction(c.to, c.value, c.data, c.operation, 0, 0, 0, address(0), payable(address(0)), sig);
             assertTrue(ok, "real Safe execTransaction returned false");
         }
     }
