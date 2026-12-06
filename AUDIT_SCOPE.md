@@ -27,7 +27,21 @@ This document defines the exact in-scope Solidity contracts, compiler configurat
 | [`contracts/QVaultSafeGuard.sol`](contracts/QVaultSafeGuard.sol) | 565 | 465 | Permissionless multi-Safe singleton implementing Safe v1.3/v1.4/v1.5 `ITransactionGuard` (`0xe6d7a83a`), Safe v1.5 `IModuleGuard` (`0x58401ed8`), and `IERC165` (`0x01ffc9a7`) |
 | **Total** | **1,433** | **1,155** | All four production contracts |
 
-Out of scope for Solidity review (unless separately requested for cryptographic review): Rust CLI/WASM signer (`src/`, `wasm/`) and test harnesses (`evm-verify/`, `foundry-test/`).
+Out of scope for the `v0.5` Solidity audit (unless separately requested): Rust CLI/WASM signer (`src/`, `wasm/`), test harnesses (`evm-verify/`, `foundry-test/`), and the standalone `v0.6.0` next-gen verifier [`contracts/WOTSPlusC128.sol`](contracts/WOTSPlusC128.sol) (198 total lines / 165 SLOC) paired with its machine-checked Lean 4.14.0 proof suite [`formal/QVaultProofs.lean`](formal/QVaultProofs.lean) (9 exported theorems, 0 `sorry`, 0 custom axioms — verified in CI on every push).
+
+### Optional `v0.6.0` Formally Verified Extension (`WOTSPlusC128.sol` + `formal/QVaultProofs.lean`)
+
+- **Parameters:** `w = 8`, `L = 46`, target sum `T = 200` (zero checksum chains; 736-byte raw signature; 138 digest bits extracted from a single `keccak256`).
+- **Machine-checked theorems in Lean 4.14.0 (`cd formal && lake build`):**
+  1. `QVault.target_sum_antichain` — any two distinct equal-length codewords with equal target sum satisfy `exists i, y[i] < x[i]` (incomparable encoding antichain).
+  2. `QVault.chain_roundtrip_correctness` — signing `0 -> d` and verifying `d -> M` recovers exact `0 -> M` endpoint.
+  3. `QVault.forgery_requires_preimage_or_collision` — distinct forged codeword reduces to either inverting `>= 1` step of `F` or finding a forward chain collision.
+  4. `QVault.qvault_wotsc_exact_122_hashes` — every valid `WOTS+C-128` signature executes strictly `122` verifier chain hashes (constant gas).
+  5. `QVault.qvault_wotsc_entropy_ge_128` (**0 axioms**) — kernel-evaluated exact DP proof that `N(46, 8, 200) = 383,622,699,081,216,173,208,674,832,453,584,268,400 >= 2^128` (`128.17` bits).
+  6. `QVault.qvault_wotsc_fits_single_keccak` (**0 axioms**) — `46 * 3 = 138 <= 256`.
+  7. `QVault.xmss_merkle_soundness` — Merkle authentication path ascension equals bottom-up `merkleRoot` for arbitrary depth `d`.
+  8. `QVault.burnBit_sets_target` & `QVault.burnBit_preserves_other_bits` — 256-bit `usedLeafBitmap` burn blocks replay without mutating any other leaf bit.
+- **Measured EVM Gas (`depth = 10`, Cancun & Prague EIP-7623 identical):** `verifyView = 30,587` gas; `verifyAndBurn` full tx = `93,588` gas (0 EIP-7623 penalty).
 
 ---
 
@@ -83,15 +97,18 @@ Auditors should evaluate the contracts against these explicitly documented assum
 ## 6. Reproducing All Verification Suites
 
 ```bash
-# 1. Rust cryptographic unit & integration tests (8/8)
+# 0. Lean 4.14.0 machine-checked formal proofs (9 theorems, 0 sorry, 0 custom axioms)
+cd formal && lake build && cd ..
+
+# 1. Rust cryptographic unit & integration tests (10/10)
 cargo test --locked
 
-# 2. Build release binary & EVM vector generator
+# 2. Build release binary & EVM vector generators
 cargo build --release --locked --all-targets
 
 # 3. Real solc 0.8.28 + @ethereumjs/vm cross-language verification (Cancun + Prague / EIP-7623)
-#    Includes native Rust signer + Browser WASM signer + MockSafe quantum-hijack suite (20/20)
-cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
+#    Includes native Rust signer + Browser WASM signer + MockSafe quantum-hijack + WOTS+C-128 suite
+cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs && node verify-wotsc.mjs
 
 # 4. Foundry unit & fuzz tests (zero external dependencies, 512 runs)
 forge test --no-match-path foundry-test/MainnetFork.t.sol -vvv --fuzz-runs 512

@@ -6,4 +6,5 @@ pub mod keystore;
 pub mod vault;
 pub mod web;
 pub mod wots;
+pub mod wotsc;
 pub mod xmss;

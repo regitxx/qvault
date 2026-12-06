@@ -1,5 +1,6 @@
 /target
 /wasm/target
+/formal/.lake
 /evm-verify/node_modules
 /evm-verify/package-lock.json
 *.tmp

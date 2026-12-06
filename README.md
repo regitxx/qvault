@@ -1,16 +1,17 @@
 # QVault
 
-[![CI](https://github.com/regitxx/qvault/actions/workflows/ci.yml/badge.svg)](https://github.com/regitxx/qvault/actions/workflows/ci.yml) [![PQC TLS](https://pqradar.reziiix.com/badge/tls?host=qvault.reziiix.com)](https://pqradar.reziiix.com) [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%2F%20Commercial-18181b)](LICENSE) [![Audit Scope](https://img.shields.io/badge/audit%20scope-1%2C155%20SLOC-18181b)](AUDIT_SCOPE.md)
+[![CI](https://github.com/regitxx/qvault/actions/workflows/ci.yml/badge.svg)](https://github.com/regitxx/qvault/actions/workflows/ci.yml) [![Lean 4 Verified](https://img.shields.io/badge/Lean%204-9%20theorems%20%7C%200%20sorry-18181b)](formal/QVaultProofs.lean) [![PQC TLS](https://pqradar.reziiix.com/badge/tls?host=qvault.reziiix.com)](https://pqradar.reziiix.com) [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%2F%20Commercial-18181b)](LICENSE) [![Audit Scope](https://img.shields.io/badge/audit%20scope-1%2C155%20SLOC-18181b)](AUDIT_SCOPE.md)
 
 **Zero-Curve, Zero-Lattice Post-Quantum Crypto Vault & Drop-In Safe{Wallet} Guard for Ethereum & EVM Chains.**
 
 Live Web App, Safe Custom App & Browser WASM Sandbox: **https://qvault.reziiix.com**
 
-QVault protects existing **ETH, USDC, ERC-20**, and **existing Safe{Wallet} multisigs** today using **pure hash-based cryptography** (`WOTS+-128 + XMSS` over native EVM `keccak256`) — with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
+QVault protects existing **ETH, USDC, ERC-20**, and **existing Safe{Wallet} multisigs** today using **pure hash-based cryptography** over native EVM `keccak256` with **no elliptic curves (`secp256k1` never trusted)**, **no lattice assumptions**, and **no EVM hardfork or precompiles required**.
 
-- **Live On-Chain Quantum Exposure & Safe{Wallet} Scanner (NEW in v0.5.0):** Paste any Ethereum, Base, Arbitrum, or Optimism address on `https://qvault.reziiix.com` (no wallet needed) to inspect live `secp256k1` exposure, EIP-7702 delegation root-key risk, Safe{Wallet} `M-of-N` owner exposure, and generate a 1-click `QVaultSafeGuard` Safe Transaction Builder batch for that exact Safe.
-- **Pure signature verification:** **47,795 gas** (`verifyView` at `depth=10` / 1,024 leaves) — **~75× cheaper** than pure-Solidity Falcon-512 (~3.6M gas)
-- **NEW in v0.4.0 — Drop-In `Safe{Wallet}` Post-Quantum Guard (`QVaultSafeGuard.sol`):** Multi-Safe singleton implementing Safe v1.3 / v1.4 / v1.5 `ITransactionGuard` (`0xe6d7a83a`) + Safe v1.5 `IModuleGuard` (`0x58401ed8`). Add quantum co-signing to any existing Safe treasury **without migrating a single wei**. Even if 100% of Safe ECDSA owner keys break, attackers cannot drain funds, call `setGuard(0)`, or bypass via modules.
+- **NEW in v0.6.0 — Lean-4-Verified Target-Sum `WOTS+C-128` Verifier (`contracts/WOTSPlusC128.sol` + `formal/QVaultProofs.lean`):** Drops all checksum chains via counter-ground target-sum incomparable encoding (`w = 8`, `L = 46`, `T = 200`), cutting pure on-chain EVM verification from `47,795` gas down to **30,587 gas** (**36.0% lower**, **~118x cheaper** than Solidity Falcon-512, **93,588 total tx gas** with **0 EIP-7623 penalty**). Every valid signature executes **exact constant 122 Keccak-256 chain steps** and preserves **128.17 bits** of exact codeword entropy (`N(46, 8, 200) >= 2^128`), machine-checked directly in **Lean 4.14.0** across **9 theorems** with **0 `sorry`** and **0 custom axioms** on every CI run.
+- **Live On-Chain Quantum Exposure & Safe{Wallet} Scanner:** Paste any Ethereum, Base, Arbitrum, or Optimism address on `https://qvault.reziiix.com` (no wallet needed) to inspect live `secp256k1` exposure, EIP-7702 delegation root-key risk, Safe{Wallet} `M-of-N` owner exposure, and generate a 1-click `QVaultSafeGuard` Safe Transaction Builder batch for that exact Safe.
+- **Production `v0.5` WOTS+-128 Vault & Safe Guard (`1,155 SLOC`):** Pure verification at **47,795 gas** (`verifyView` at `depth=10` / 1,024 leaves) and **57,023 gas** Safe Guard co-sign, verified directly on Ethereum Mainnet forks against real deployed **Safe v1.3.0**, **Safe v1.4.1**, and **ERC-4337 EntryPoint v0.7**.
+- **Drop-In `Safe{Wallet}` Post-Quantum Guard (`QVaultSafeGuard.sol`):** Multi-Safe singleton implementing Safe v1.3 / v1.4 / v1.5 `ITransactionGuard` (`0xe6d7a83a`) + Safe v1.5 `IModuleGuard` (`0x58401ed8`). Add quantum co-signing to any existing Safe treasury **without migrating a single wei**. Even if 100% of Safe ECDSA owner keys break, attackers cannot drain funds, call `setGuard(0)`, or bypass via modules.
 - **Full end-to-end Commit-Reveal ETH spend:** **120,273 total tx gas** (Cancun & Prague / EIP-7623 identical — zero calldata floor penalty)
 - **Canonical ERC-4337 v0.7 Account Abstraction:** Built-in `IAccount.validateUserOp` (120,532 gas) for gasless / USDC-sponsored paymasters (Pimlico, Alchemy, Coinbase Paymaster) + atomic `executeBatch` (135,343 gas for ETH + USDC)
 - **Compact signature payload:** **916 bytes** (`560B` WOTS+-128 + `32B` randomizer + `320B` Merkle proof + `4B` leaf index)
@@ -41,7 +42,9 @@ Verified on real `solc 0.8.28` (`optimizer: 200 runs`, 0 warnings) bytecode runn
 
 | Operation | Cancun Gas | Prague (EIP-7623) Gas | Notes |
 | --- | ---: | ---: | --- |
-| **Pure WOTS+-128 + XMSS Verify (`verifyView`)** | **47,795** | **47,795** | **~75× cheaper than Solidity Falcon-512 (~3.6M gas)** |
+| **WOTS+C-128 Target-Sum Verify (`WOTSPlusC128.sol`)** | **30,587** | **30,587** | **NEW v0.6.0 (Lean 4 proved): 122 constant hashes, 36.0% lower gas (~118x vs Falcon-512)** |
+| **WOTS+C-128 Full Tx (`verifyAndBurn`, 736B sig)** | **93,588** | **93,588** | **21k base + calldata + verify + SSTORE burn; 0 EIP-7623 penalty** |
+| **Pure WOTS+-128 + XMSS Verify (`verifyView`)** | **47,795** | **47,795** | **v0.5 production vault (~75x cheaper than Solidity Falcon-512)** |
 | **EIP-1271 `isValidSignature`** | **61,099** | **61,099** | Read-only PQ smart-wallet signature validation |
 | **Phase 1 `commitIntent`** | **47,739** | **47,739** | 0 signature bytes revealed in mempool |
 | **Phase 2 Commit-Reveal `execute` (ETH)** | **120,273** | **120,273** | Total tx gas (21k base + calldata + verify + burn + ETH transfer) |
@@ -56,12 +59,13 @@ Verified on real `solc 0.8.28` (`optimizer: 200 runs`, 0 warnings) bytecode runn
 | **Safe Guard Emergency Freeze (`emergencyFreeze`)** | **35,783** | **35,783** | Hash-locked instant Safe kill switch (blocks all Safe txs) |
 | **Safe Guard PQ Root Rotation (`rotateRoot`)** | **112,989** | **112,989** | Unfreezes & rotates to fresh 1,024 leaves without moving funds |
 
-Reproduce all **20/20** cross-language Solidity + Rust + Browser WASM EVM tests (including the Safe{Wallet} quantum hijack & `IModuleGuard` suite) and zero-dependency Foundry fuzz tests yourself:
+Reproduce all **4 CI verification suites** (Lean 4.14.0 kernel proofs, Rust + Browser WASM + WOTS+C-128 real Cancun & Prague EVM tests, zero-dependency Foundry fuzz tests, and real Ethereum Mainnet Safe v1.3/v1.4 + ERC-4337 EntryPoint v0.7 fork tests) yourself:
 
 ```bash
-cargo test
-cargo build --release --all-targets
-cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
+cd formal && lake build && cd ..
+cargo test --locked
+cargo build --release --locked --all-targets
+cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs && node verify-wotsc.mjs
 forge test --no-match-path foundry-test/MainnetFork.t.sol -vvv --fuzz-runs 512
 forge test --match-path foundry-test/MainnetFork.t.sol --fork-url https://ethereum-rpc.publicnode.com -vvv
 ```
@@ -95,14 +99,16 @@ qvault bench --depth 10
 
 ## Repository Layout
 
-- [`contracts/WOTSPlus128.sol`](contracts/WOTSPlus128.sol) — Yul-optimized pure-Keccak WOTS+-128 + XMSS verifier library
+- [`formal/QVaultProofs.lean`](formal/QVaultProofs.lean) — Standalone **Lean 4.14.0** machine-checked proof suite (9 theorems, 0 `sorry`, 0 custom axioms): target-sum antichain incomparability, chain round-trip soundness, forgery-to-preimage/collision reduction, exact 122-hash constant verification cost, kernel-verified `N(46, 8, 200) >= 2^128` (128.17-bit) codeword entropy with zero axioms, XMSS Merkle root soundness, and 256-bit replay-bitmap isolation
+- [`contracts/WOTSPlusC128.sol`](contracts/WOTSPlusC128.sol) — Next-gen Lean-4-verified Target-Sum `WOTS+C-128` (`w=8, L=46, T=200`) pure-Keccak verifier (`30,587` verify gas, `93,588` full tx gas)
+- [`contracts/WOTSPlus128.sol`](contracts/WOTSPlus128.sol) — Production `v0.5` Yul-optimized pure-Keccak WOTS+-128 + XMSS verifier library
 - [`contracts/QVault.sol`](contracts/QVault.sol) — Full post-quantum smart vault (Commit-Reveal, bitmap burn, root rotation, freeze, cold recovery, EIP-1271, ERC-4337)
 - [`contracts/QVaultFactory.sol`](contracts/QVaultFactory.sol) — Non-circular counterfactual `CREATE2` factory
 - [`contracts/QVaultSafeGuard.sol`](contracts/QVaultSafeGuard.sol) — Multi-Safe singleton Post-Quantum Transaction Guard (`0xe6d7a83a`) & v1.5 Module Guard (`0x58401ed8`)
-- [`src/`](src/) — Pure-Rust Keccak-256, parallel XMSS tree builder, WOTS+-128 signer, ABI calldata encoder, AES-256-GCM keystore, CLI & minimal Web Vault
+- [`src/`](src/) — Pure-Rust Keccak-256, parallel XMSS tree builder, WOTS+-128 & WOTS+C-128 signers (`src/wotsc.rs`), ABI calldata encoder, AES-256-GCM keystore, CLI & minimal Web Vault
 - [`evm-verify/`](evm-verify/) — Real `solc 0.8.28` + `@ethereumjs/vm` cross-language verification harness (Cancun & Prague)
-- [`foundry-test/`](foundry-test/) — Zero-dependency Foundry Solidity unit & fuzz tests covering `INV-01` through `INV-14`
-- [`AUDIT_SCOPE.md`](AUDIT_SCOPE.md) & [`SECURITY.md`](SECURITY.md) — Exact 1,155 SLOC audit scope, formal invariants, threat model, and responsible disclosure policy
+- [`foundry-test/`](foundry-test/) — Zero-dependency Foundry Solidity unit, fuzz & Ethereum Mainnet fork tests covering `INV-01` through `INV-14` + `WOTSPlusC128`
+- [`AUDIT_SCOPE.md`](AUDIT_SCOPE.md) & [`SECURITY.md`](SECURITY.md) — Exact 1,155 SLOC `v0.5` audit scope, formal invariants, threat model, and responsible disclosure policy
 
 ---
 

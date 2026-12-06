@@ -14,6 +14,10 @@ use qvault::vault::{LiveVaultSession, parse_decimal_units};
 use qvault::analytics::AnalyticsStore;
 use qvault::web::{AppState, RequestMeta, route_request, route_request_with_meta};
 use qvault::wots::{VaultDomain, digest_to_digits};
+use qvault::wotsc::{
+    WOTSC_LEN, WOTSC_MAX_STEP, WOTSC_SIG_BYTES, WOTSC_TARGET_SUM, WotsCXmssTree,
+    extract_base8_digits, wotsc_message_digest,
+};
 use qvault::xmss::{XmssTree, verify_xmss_signature};
 
 #[test]
@@ -409,4 +413,49 @@ fn safe_manifest_social_card_and_head_routes_work() {
     assert!(html.contains("https://qvault.reziiix.com/og-card.png"));
     assert!(html.contains("summary_large_image"));
     assert!(html.contains("AUDIT_SCOPE.md"));
+}
+
+#[test]
+fn wotsc_target_sum_sign_verify_and_constant_122_hashes() {
+    let seed = [0x37u8; 32];
+    let salt = [0x44u8; 32];
+    let vault = [0x88u8; 20];
+    let rand = [0x77u8; 32];
+    let action = keccak256(b"qvault wotsc-128 target sum test");
+
+    let tree = WotsCXmssTree::build(&seed, 1, &salt, 0, 6);
+    let (counter, sig, proof) = tree.sign(&seed, 1, &vault, 0, 19, &rand, &action);
+    assert_eq!(sig.len(), WOTSC_SIG_BYTES);
+    assert_eq!(proof.len(), 6);
+
+    // Exact target sum == 200 and exact verifier work == 122 chain steps (Lean 4 theorem check)
+    let digest = wotsc_message_digest(1, &vault, 0, 19, &rand, counter, &action);
+    let (digits, sum) = extract_base8_digits(&digest);
+    assert_eq!(digits.len(), WOTSC_LEN);
+    assert_eq!(sum, WOTSC_TARGET_SUM);
+    let verifier_steps: u32 = digits.iter().map(|&d| (WOTSC_MAX_STEP - d) as u32).sum();
+    assert_eq!(verifier_steps, 122);
+
+    // Valid signature verifies
+    assert!(tree.verify(1, &vault, 0, 19, &rand, counter, &action, &sig, &proof));
+
+    // Tampered signature fails
+    let mut bad_sig = sig.clone();
+    bad_sig[300] ^= 0x01;
+    assert!(!tree.verify(1, &vault, 0, 19, &rand, counter, &action, &bad_sig, &proof));
+
+    // Tampered counter fails
+    assert!(!tree.verify(1, &vault, 0, 19, &rand, counter.wrapping_add(1), &action, &sig, &proof));
+
+    // Tampered action fails
+    let mut bad_action = action;
+    bad_action[0] ^= 0x80;
+    assert!(!tree.verify(1, &vault, 0, 19, &rand, counter, &bad_action, &sig, &proof));
+
+    // Cross-chain replay fails
+    assert!(!tree.verify(8453, &vault, 0, 19, &rand, counter, &action, &sig, &proof));
+
+    // Cross-vault replay fails
+    let other_vault = [0x99u8; 20];
+    assert!(!tree.verify(1, &other_vault, 0, 19, &rand, counter, &action, &sig, &proof));
 }

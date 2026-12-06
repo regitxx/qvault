@@ -779,6 +779,7 @@ pub fn render_web_ui() -> String {
     <div class="brand">QVault <span>v{version}</span></div>
     <div class="nav-links">
       <span id="wasm-status" class="pill pill-warn">Loading Browser WASM…</span>
+      <a href="https://github.com/regitxx/qvault/blob/main/formal/QVaultProofs.lean" target="_blank" rel="noopener">Lean 4 Proofs</a>
       <a href="https://github.com/regitxx/qvault/blob/main/AUDIT_SCOPE.md" target="_blank" rel="noopener">Audit Scope</a>
       <a href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">Contracts</a>
       <a class="star-btn" href="https://github.com/regitxx/qvault" target="_blank" rel="noopener">
@@ -791,7 +792,7 @@ pub fn render_web_ui() -> String {
 
   <h1>Zero-curve, zero-lattice quantum-safe vault &amp; Safe Guard.</h1>
   <p class="lead">
-    Scan any Ethereum, Base, or Arbitrum wallet or <strong>Safe&#123;Wallet&#125;</strong> multisig for quantum <code>secp256k1</code> exposure, then protect funds using pure hash-based <code>WOTS+-128 + XMSS</code> verified in Solidity at <strong>47,795 gas</strong> (~75&times; cheaper than Falcon-512, zero EIP-7623 penalty).
+    Scan any Ethereum, Base, or Arbitrum wallet or <strong>Safe&#123;Wallet&#125;</strong> multisig for quantum <code>secp256k1</code> exposure, then protect funds using pure hash-based <code>WOTS+-128 + XMSS</code> (<strong>47,795 gas</strong> production vault; <strong>30,587 gas</strong> next-gen Lean-4-verified <code>WOTS+C-128</code> verifier, ~118&times; cheaper than Falcon-512, zero EIP-7623 penalty).
     <strong>All keys and signatures run 100% locally in your browser via Rust WebAssembly.</strong>
   </p>
 
@@ -892,10 +893,10 @@ pub fn render_web_ui() -> String {
         <button type="button" class="secondary" onclick="runInstantWasmDemo()">Run Live WASM Proof</button>
       </div>
       <div class="grid-4">
-        <div class="metric"><div class="l">Pure Verify Gas</div><div style="font-size:18px;font-weight:600;margin-top:2px;">47,795 gas</div><div style="font-size:11.5px;color:var(--muted);">~75&times; cheaper than Falcon-512</div></div>
+        <div class="metric"><div class="l">WOTS+C-128 (Lean 4)</div><div style="font-size:18px;font-weight:600;margin-top:2px;">30,587 gas</div><div style="font-size:11.5px;color:var(--muted);">~118&times; vs Falcon · 122 const hashes</div></div>
         <div class="metric"><div class="l">Safe PQ Co-Sign</div><div style="font-size:18px;font-weight:600;margin-top:2px;">57,023 gas</div><div style="font-size:11.5px;color:var(--muted);">0 funds moved (v1.3–v1.5)</div></div>
         <div class="metric"><div class="l">EIP-7623 Pectra</div><div style="font-size:18px;font-weight:600;margin-top:2px;">0 penalty</div><div style="font-size:11.5px;color:var(--muted);">Identical Cancun &amp; Prague</div></div>
-        <div class="metric"><div class="l">Foundry + EVM CI</div><div style="font-size:18px;font-weight:600;margin-top:2px;">1,155 SLOC</div><div style="font-size:11.5px;color:var(--muted);">20 EVM + 6,600+ fuzz runs</div></div>
+        <div class="metric"><div class="l">Lean 4 + Foundry CI</div><div style="font-size:18px;font-weight:600;margin-top:2px;">9 theorems</div><div style="font-size:11.5px;color:var(--muted);">0 sorry · 1,155 SLOC v0.5 scope</div></div>
       </div>
       <div id="wasm-demo-out" style="margin-top:12px;"></div>
     </div>

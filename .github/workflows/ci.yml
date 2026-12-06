@@ -35,12 +35,36 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Compile Solidity 0.8.28 & run Native + Browser WASM real EVM verification (Cancun + Prague)
+      - name: Compile Solidity 0.8.28 & run Native + Browser WASM + WOTS+C-128 real EVM verification (Cancun + Prague)
         working-directory: evm-verify
         run: |
           npm install --no-audit --no-fund --no-package-lock
           node verify.mjs
           node verify-wasm.mjs
+          node verify-wotsc.mjs
+
+  lean-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4 toolchain (elan) & machine-check all formal proofs
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd formal
+          OUTPUT=$(lake build 2>&1)
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -q "'QVault.target_sum_antichain' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.chain_roundtrip_correctness' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.forgery_requires_preimage_or_collision' depends on axioms: \[propext, Classical.choice, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.qvault_wotsc_exact_122_hashes' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.qvault_wotsc_entropy_ge_128' does not depend on any axioms"
+          echo "$OUTPUT" | grep -q "'QVault.qvault_wotsc_fits_single_keccak' does not depend on any axioms"
+          echo "$OUTPUT" | grep -q "'QVault.xmss_merkle_soundness' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.burnBit_sets_target' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.burnBit_preserves_other_bits' depends on axioms: \[propext, Quot.sound\]"
+          ! echo "$OUTPUT" | grep -E "sorryAx|ofReduceBool|ofReduceNat"
 
   foundry-fuzz:
     runs-on: ubuntu-latest
