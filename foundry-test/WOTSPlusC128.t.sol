@@ -123,40 +123,41 @@ contract WOTSPlusC128FuzzTest is TestBase {
         );
     }
 
-    function test_WotsC_ValidRecoversExactRootAndTamperFails() public {
-        bytes32 seed = keccak256("WOTSC-SEED");
-        bytes32 salt = keccak256("WOTSC-SALT");
-        bytes32 rand = keccak256("WOTSC-RAND");
-        bytes32 action = keccak256("WOTSC-ACTION");
-
-        bytes32 ds = WOTSPlusC128.treeDomainSeed(block.chainid, salt, 0);
+    function _buildDepth2Tree(
+        bytes32 seed,
+        bytes32 ds
+    ) private pure returns (bytes32 root, bytes32[] memory proof) {
         bytes32 l0 = _leafHash(seed, ds, 0);
         bytes32 l1 = _leafHash(seed, ds, 1);
         bytes32 l2 = _leafHash(seed, ds, 2);
         bytes32 l3 = _leafHash(seed, ds, 3);
         bytes32 n0 = _node(ds, 0, 0, l0, l1);
         bytes32 n1 = _node(ds, 0, 1, l2, l3);
-        bytes32 root = _node(ds, 1, 0, n0, n1);
-
-        bytes32[] memory proof = new bytes32[](2);
+        root = _node(ds, 1, 0, n0, n1);
+        proof = new bytes32[](2);
         proof[0] = l1;
         proof[1] = n1;
+    }
 
+    function test_WotsC_ValidRecoversExactRootAndTamperFails() public {
+        bytes32 salt = keccak256("WOTSC-SALT");
+        bytes32 rand = keccak256("WOTSC-RAND");
+        bytes32 action = keccak256("WOTSC-ACTION");
+        bytes32 ds = WOTSPlusC128.treeDomainSeed(block.chainid, salt, 0);
+
+        (bytes32 root, bytes32[] memory proof) = _buildDepth2Tree(keccak256("WOTSC-SEED"), ds);
         (uint32 counter, uint256 digest) = _grindCounter(rand, action);
-        bytes memory sig = _signLeaf0(seed, ds, digest);
+        bytes memory sig = _signLeaf0(keccak256("WOTSC-SEED"), ds, digest);
 
-        bytes32 rec = _recover(salt, rand, counter, action, sig, proof);
-        assertEq(rec, root, "WOTS+C-128 root recovery mismatch");
+        assertEq(_recover(salt, rand, counter, action, sig, proof), root, "WOTS+C-128 root recovery mismatch");
 
         // Flipping 1 bit in signature MUST break root recovery
         sig[0] = bytes1(uint8(sig[0]) ^ 0x01);
-        bytes32 bad = _recover(salt, rand, counter, action, sig, proof);
-        assertTrue(bad != root, "tampered WOTS+C-128 signature unexpectedly matched root");
-        sig[0] = bytes1(uint8(sig[0]) ^ 0x01); // restore
+        assertTrue(_recover(salt, rand, counter, action, sig, proof) != root, "tampered sig matched root");
+        sig[0] = bytes1(uint8(sig[0]) ^ 0x01);
 
-        // Cross-domain non-replay: changing salt or chainId breaks root recovery
-        bytes32 wrongSaltRoot = _recover(keccak256("OTHER-SALT"), rand, counter, action, sig, proof);
-        assertTrue(wrongSaltRoot != root, "cross-salt replay unexpectedly matched root");
+        // Cross-domain non-replay: changing salt breaks root recovery
+        assertTrue(_recover(keccak256("OTHER-SALT"), rand, counter, action, sig, proof) != root, "cross-salt matched root");
 
         // Wrong signature length strictly reverts
         vm.expectRevert(abi.encodeWithSelector(WOTSPlusC128.InvalidWotsCSignatureLength.selector, uint256(735)));
