@@ -62,7 +62,8 @@ Reproduce all **20/20** cross-language Solidity + Rust + Browser WASM EVM tests 
 cargo test
 cargo build --release --all-targets
 cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
-forge test -vvv --fuzz-runs 512
+forge test --no-match-path foundry-test/MainnetFork.t.sol -vvv --fuzz-runs 512
+forge test --match-path foundry-test/MainnetFork.t.sol --fork-url https://ethereum-rpc.publicnode.com -vvv
 ```
 
 ---

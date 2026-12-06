@@ -51,4 +51,15 @@ jobs:
         uses: foundry-rs/foundry-toolchain@v1
 
       - name: Run zero-dependency Foundry Solidity unit & fuzz tests (512 runs)
-        run: forge test -vvv --fuzz-runs 512
+        run: forge test --no-match-path foundry-test/MainnetFork.t.sol -vvv --fuzz-runs 512
+
+  mainnet-fork:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Run Ethereum Mainnet Fork tests against real Safe v1.3.0, Safe v1.4.1 & ERC-4337 EntryPoint v0.7
+        run: forge test --match-path foundry-test/MainnetFork.t.sol --fork-url https://ethereum-rpc.publicnode.com -vvv

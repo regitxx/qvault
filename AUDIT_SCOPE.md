@@ -93,6 +93,9 @@ cargo build --release --locked --all-targets
 #    Includes native Rust signer + Browser WASM signer + MockSafe quantum-hijack suite (20/20)
 cd evm-verify && npm install && node verify.mjs && node verify-wasm.mjs
 
-# 4. Foundry unit & fuzz tests (zero external dependencies)
-forge test -vvv --fuzz-runs 512
+# 4. Foundry unit & fuzz tests (zero external dependencies, 512 runs)
+forge test --no-match-path foundry-test/MainnetFork.t.sol -vvv --fuzz-runs 512
+
+# 5. Ethereum Mainnet Fork tests against real deployed Safe v1.3.0, Safe v1.4.1 & ERC-4337 EntryPoint v0.7
+forge test --match-path foundry-test/MainnetFork.t.sol --fork-url https://ethereum-rpc.publicnode.com -vvv
 ```

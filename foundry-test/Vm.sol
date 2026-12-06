@@ -14,6 +14,8 @@ interface Vm {
     function expectRevert(bytes4 revertSelector) external;
     function expectRevert(bytes calldata revertData) external;
     function assume(bool condition) external pure;
+    function addr(uint256 privateKey) external pure returns (address);
+    function sign(uint256 privateKey, bytes32 digest) external pure returns (uint8 v, bytes32 r, bytes32 s);
 }
 
 abstract contract TestBase {
