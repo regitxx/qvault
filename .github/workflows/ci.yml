@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lean 4 toolchain (elan) & machine-check all formal proofs
+      - name: Install Lean 4 toolchain (elan) & machine-check all 15 formal theorems (Crypto + EVM/Yul refinement)
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
           export PATH="$HOME/.elan/bin:$PATH"
@@ -64,6 +64,12 @@ jobs:
           echo "$OUTPUT" | grep -q "'QVault.xmss_merkle_soundness' depends on axioms: \[propext, Quot.sound\]"
           echo "$OUTPUT" | grep -q "'QVault.burnBit_sets_target' depends on axioms: \[propext, Quot.sound\]"
           echo "$OUTPUT" | grep -q "'QVault.burnBit_preserves_other_bits' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.Yul.yul_recoverLeafHash_memory_safe' depends on axioms: \[propext, Classical.choice, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.Yul.yul_recoverLeafHash_refines_spec' depends on axioms: \[propext, Classical.choice, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.Yul.yul_recoverLeafHash_exact_122_keccaks' depends on axioms: \[propext, Classical.choice, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.Yul.yul_ascendMerkle_memory_safe' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.Yul.yul_ascendMerkle_refines_xmss' depends on axioms: \[propext, Quot.sound\]"
+          echo "$OUTPUT" | grep -q "'QVault.Yul.yul_ascendMerkle_recovers_merkleRoot' depends on axioms: \[propext, Quot.sound\]"
           ! echo "$OUTPUT" | grep -E "sorryAx|ofReduceBool|ofReduceNat"
 
   foundry-fuzz:

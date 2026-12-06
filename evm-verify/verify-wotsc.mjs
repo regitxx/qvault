@@ -215,6 +215,87 @@ async function runOnFork(hardforkName, hf) {
 const cancun = await runOnFork("Cancun", Hardfork.Cancun);
 const prague = await runOnFork("Prague (EIP-7623)", Hardfork.Prague);
 
+// 5. Verify Browser WASM (`assets/qvault.wasm` -> `wotsc_sign_and_verify`) directly against Solidity `WOTSPlusC128.sol`!
+const wasmBytes = fs.readFileSync(path.join(repoRoot, "assets/qvault.wasm"));
+const { instance: wasmInst } = await WebAssembly.instantiate(wasmBytes, {});
+const { memory, qvault_alloc, qvault_free, qvault_exec, qvault_last_len } = wasmInst.exports;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+function wasmCall(payload) {
+  const reqBytes = enc.encode(JSON.stringify(payload));
+  const reqPtr = qvault_alloc(reqBytes.length);
+  new Uint8Array(memory.buffer, reqPtr, reqBytes.length).set(reqBytes);
+  const outPtr = qvault_exec(reqPtr, reqBytes.length);
+  const outLen = qvault_last_len();
+  const str = dec.decode(new Uint8Array(memory.buffer, outPtr, outLen));
+  qvault_free(reqPtr, reqBytes.length);
+  qvault_free(outPtr, outLen);
+  const parsed = JSON.parse(str);
+  if (parsed.error) throw new Error(`WASM error: ${parsed.error}`);
+  return parsed;
+}
+
+const tWasm0 = performance.now();
+const wasmVec = wasmCall({
+  op: "wotsc_sign_and_verify",
+  chain_id: 1,
+  vault_address: "0x0000000000000000000000000000000000009001",
+  vault_salt_hex: "0x" + "55".repeat(32),
+  root_epoch: 0,
+  tree_depth: 10,
+  master_seed_hex: "0x" + "42".repeat(32),
+  leaf_index: 7,
+  randomizer_hex: "0x" + "77".repeat(32),
+  action_hash_hex: "0x" + "aa".repeat(32),
+});
+const wasmTotalMs = Number((performance.now() - tWasm0).toFixed(1));
+if (wasmVec.digit_sum !== 200 || wasmVec.constant_verifier_hashes !== 122) {
+  throw new Error("WASM WOTS+C-128 invariant mismatch");
+}
+
+async function runWasmVectorOnPrague(wvec) {
+  const common = new Common({ chain: Mainnet, hardfork: Hardfork.Prague });
+  const vm = await createVM({ common });
+  const pk = hexToBytes("0x2222222222222222222222222222222222222222222222222222222222222222");
+  const sender = createAddressFromPrivateKey(pk);
+  await vm.stateManager.putAccount(sender, new Account(0n, 100n * 10n ** 18n));
+  const block = createBlock({ header: { number: 22_000_000n, timestamp: 1_760_000_000n, gasLimit: 30_000_000n } }, { common });
+
+  const deployData = "0x" + bytecode + pad32Hex(wvec.xmss_root) + pad32Hex(wvec.vault_salt) + u256Hex(wvec.depth);
+  const deployTx = createLegacyTx({ nonce: 0n, gasPrice: 1_000_000_000n, gasLimit: 5_000_000n, data: hexToBytes(deployData) }, { common }).sign(pk);
+  const depRes = await runTx(vm, { tx: deployTx, block });
+  if (depRes.execResult.exceptionError) throw depRes.execResult.exceptionError;
+  const contractAddr = depRes.createdAddress;
+
+  const viewCd = encodeCall(VIEW_SIG, wvec);
+  const callRes = await vm.evm.runCall({
+    to: contractAddr,
+    caller: sender,
+    data: hexToBytes(viewCd),
+    gasLimit: 2_000_000n,
+    isStatic: true,
+    block,
+  });
+  if (callRes.execResult.exceptionError) throw callRes.execResult.exceptionError;
+  if (BigInt(bytesToHex(callRes.execResult.returnValue)) !== 1n) {
+    throw new Error("Browser WASM WOTS+C-128 signature failed Solidity verifyView on Prague EVM!");
+  }
+  return {
+    verifiedOnPragueEvm: true,
+    verifyViewGas: Number(callRes.execResult.executionGasUsed),
+    wasmDepth10KeygenPlusSignMs: wasmTotalMs,
+    groundCounter: wvec.counter,
+  };
+}
+
+const browserWasmPrague = await runWasmVectorOnPrague(wasmVec);
+// Exact 122 chain hashes = constant WOTS gas; Merkle switch branch varies by <=10 gas per odd leafIndex bit (<=100 gas at depth 10).
+if (Math.abs(browserWasmPrague.verifyViewGas - cancun.verifyViewGas) > 100) {
+  throw new Error(
+    `Unexpected verifyViewGas drift: native=${cancun.verifyViewGas}, wasm=${browserWasmPrague.verifyViewGas}`
+  );
+}
+
 console.log(
   JSON.stringify(
     {
@@ -235,6 +316,7 @@ console.log(
       },
       cancun,
       prague,
+      browserWasmPrague,
       vsPreviousWotsPlus128: {
         oldVerifyViewGas: 47795,
         newVerifyViewGas: cancun.verifyViewGas,

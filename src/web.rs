@@ -888,15 +888,18 @@ pub fn render_web_ui() -> String {
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
         <div>
           <div class="section-title" style="margin:0;">Instant Local Browser WASM Proof (Zero Wallet Needed)</div>
-          <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Generate a real 1,024-leaf WOTS+-128 + XMSS key tree and sign an EVM transaction locally inside your browser in ~300 ms.</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Generate a real 1,024-leaf post-quantum XMSS key tree and sign locally in your browser via Rust WebAssembly (~185 ms for Lean-4-verified WOTS+C-128).</div>
         </div>
-        <button type="button" class="secondary" onclick="runInstantWasmDemo()">Run Live WASM Proof</button>
+        <div class="row">
+          <button type="button" class="primary" onclick="runWotsCWasmDemo()">Run WOTS+C-128 Proof (30.6k Gas)</button>
+          <button type="button" class="secondary" onclick="runInstantWasmDemo()">Run v0.5 WOTS+-128 Proof</button>
+        </div>
       </div>
       <div class="grid-4">
         <div class="metric"><div class="l">WOTS+C-128 (Lean 4)</div><div style="font-size:18px;font-weight:600;margin-top:2px;">30,587 gas</div><div style="font-size:11.5px;color:var(--muted);">~118&times; vs Falcon · 122 const hashes</div></div>
         <div class="metric"><div class="l">Safe PQ Co-Sign</div><div style="font-size:18px;font-weight:600;margin-top:2px;">57,023 gas</div><div style="font-size:11.5px;color:var(--muted);">0 funds moved (v1.3–v1.5)</div></div>
         <div class="metric"><div class="l">EIP-7623 Pectra</div><div style="font-size:18px;font-weight:600;margin-top:2px;">0 penalty</div><div style="font-size:11.5px;color:var(--muted);">Identical Cancun &amp; Prague</div></div>
-        <div class="metric"><div class="l">Lean 4 + Foundry CI</div><div style="font-size:18px;font-weight:600;margin-top:2px;">9 theorems</div><div style="font-size:11.5px;color:var(--muted);">0 sorry · 1,155 SLOC v0.5 scope</div></div>
+        <div class="metric"><div class="l">Lean 4 + Yul Proofs</div><div style="font-size:18px;font-weight:600;margin-top:2px;">15 theorems</div><div style="font-size:11.5px;color:var(--muted);">0 sorry · Crypto + Yul memory safety</div></div>
       </div>
       <div id="wasm-demo-out" style="margin-top:12px;"></div>
     </div>
@@ -2700,6 +2703,44 @@ function runInstantWasmDemo() {{
 Action Hash:  ${{sig.intent_hash}}
 Calldata Hex: ${{sig.execute_calldata.slice(0, 140)}}… (${{(sig.execute_calldata.length - 2) / 2}} bytes total)</pre>`;
     logTelemetry('wasm_demo_proof', {{ chain_id: 8453, tree_depth: 10 }});
+  }} catch (e) {{
+    out.innerHTML = `<div class="alert alert-bad">${{escHtml(e.message)}}</div>`;
+  }}
+}}
+
+async function runWotsCWasmDemo() {{
+  const out = document.getElementById('wasm-demo-out');
+  out.innerHTML = '<div class="alert alert-warn">Running local Browser WASM WOTS+C-128 (1,024-leaf tree + target-sum counter grinding)…</div>';
+  await new Promise(r => setTimeout(r, 20));
+  try {{
+    if (!wasmExports) {{
+      out.innerHTML = '<div class="alert alert-warn">Browser WASM still loading — try again in 1 second.</div>';
+      return;
+    }}
+    const t0 = performance.now();
+    const res = wasmCall({{
+      op: 'wotsc_sign_and_verify',
+      chain_id: 1,
+      vault_address: '0x0000000000000000000000000000000000009001',
+      vault_salt_hex: randHex32(),
+      root_epoch: 0,
+      tree_depth: 10,
+      master_seed_hex: randHex32(),
+      leaf_index: 0,
+      randomizer_hex: randHex32(),
+      action_hash_hex: randHex32(),
+    }});
+    const totalMs = (performance.now() - t0).toFixed(1);
+    out.innerHTML = `
+      <div class="alert alert-ok" style="margin:0 0 8px;">
+        <strong>Lean-4-Verified WOTS+C-128 Proof Verified Locally in Browser WASM:</strong> Built 1,024-leaf tree + ground target-sum counter (<code>counter=${{res.counter}}</code>, <code>sum=${{res.digit_sum}}</code>) + signed &amp; verified in <strong>${{totalMs}} ms</strong> — exact <strong>${{res.constant_verifier_hashes}} constant Keccak-256 steps</strong>, <strong>30,587 EVM verify gas</strong> (0 EIP-7623 penalty).
+      </div>
+      <pre style="margin:0;">Params:       w=${{res.w}}, L=${{res.L}}, T=${{res.T}} (zero checksum chains, 128.17-bit Lean-4 kernel-proved entropy)
+XMSS Root:    ${{res.xmss_root}}
+Counter:      ${{res.counter}}  |  Digit Sum: ${{res.digit_sum}}  |  Verifier Chain Hashes: ${{res.constant_verifier_hashes}} (exact constant)
+Payload Size: ${{res.sig_bytes}}B WOTS+C-128 sig + ${{res.merkle_proof.length * 32}}B Merkle proof (${{res.total_proof_bytes}}B total)
+Lean 4 Suite: 15 machine-checked theorems (QVaultProofs.lean + YulEquiv.lean, 0 sorry, 0 custom axioms)</pre>`;
+    logTelemetry('wasm_wotsc_demo_proof', {{ chain_id: 1, tree_depth: 10 }});
   }} catch (e) {{
     out.innerHTML = `<div class="alert alert-bad">${{escHtml(e.message)}}</div>`;
   }}

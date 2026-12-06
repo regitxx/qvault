@@ -27,12 +27,12 @@ This document defines the exact in-scope Solidity contracts, compiler configurat
 | [`contracts/QVaultSafeGuard.sol`](contracts/QVaultSafeGuard.sol) | 565 | 465 | Permissionless multi-Safe singleton implementing Safe v1.3/v1.4/v1.5 `ITransactionGuard` (`0xe6d7a83a`), Safe v1.5 `IModuleGuard` (`0x58401ed8`), and `IERC165` (`0x01ffc9a7`) |
 | **Total** | **1,433** | **1,155** | All four production contracts |
 
-Out of scope for the `v0.5` Solidity audit (unless separately requested): Rust CLI/WASM signer (`src/`, `wasm/`), test harnesses (`evm-verify/`, `foundry-test/`), and the standalone `v0.6.0` next-gen verifier [`contracts/WOTSPlusC128.sol`](contracts/WOTSPlusC128.sol) (198 total lines / 165 SLOC) paired with its machine-checked Lean 4.14.0 proof suite [`formal/QVaultProofs.lean`](formal/QVaultProofs.lean) (9 exported theorems, 0 `sorry`, 0 custom axioms — verified in CI on every push).
+Out of scope for the `v0.5` Solidity audit (unless separately requested): Rust CLI/WASM signer (`src/`, `wasm/`), test harnesses (`evm-verify/`, `foundry-test/`), and the standalone `v0.6`–`v0.7` next-gen verifier [`contracts/WOTSPlusC128.sol`](contracts/WOTSPlusC128.sol) (198 total lines / 165 SLOC) paired with its machine-checked Lean 4.14.0 proof suites [`formal/QVaultProofs.lean`](formal/QVaultProofs.lean) (9 cryptographic theorems) and [`formal/YulEquiv.lean`](formal/YulEquiv.lean) (6 byte-level EVM/Yul memory-safety & refinement theorems; 15 total theorems, 0 `sorry`, 0 custom axioms — verified in CI on every push).
 
-### Optional `v0.6.0` Formally Verified Extension (`WOTSPlusC128.sol` + `formal/QVaultProofs.lean`)
+### Optional `v0.7.0` Formally Verified Extension (`WOTSPlusC128.sol` + `formal/QVaultProofs.lean` + `formal/YulEquiv.lean`)
 
 - **Parameters:** `w = 8`, `L = 46`, target sum `T = 200` (zero checksum chains; 736-byte raw signature; 138 digest bits extracted from a single `keccak256`).
-- **Machine-checked theorems in Lean 4.14.0 (`cd formal && lake build`):**
+- **Machine-checked cryptographic theorems (`formal/QVaultProofs.lean`, 9 theorems):**
   1. `QVault.target_sum_antichain` — any two distinct equal-length codewords with equal target sum satisfy `exists i, y[i] < x[i]` (incomparable encoding antichain).
   2. `QVault.chain_roundtrip_correctness` — signing `0 -> d` and verifying `d -> M` recovers exact `0 -> M` endpoint.
   3. `QVault.forgery_requires_preimage_or_collision` — distinct forged codeword reduces to either inverting `>= 1` step of `F` or finding a forward chain collision.
@@ -41,7 +41,14 @@ Out of scope for the `v0.5` Solidity audit (unless separately requested): Rust C
   6. `QVault.qvault_wotsc_fits_single_keccak` (**0 axioms**) — `46 * 3 = 138 <= 256`.
   7. `QVault.xmss_merkle_soundness` — Merkle authentication path ascension equals bottom-up `merkleRoot` for arbitrary depth `d`.
   8. `QVault.burnBit_sets_target` & `QVault.burnBit_preserves_other_bits` — 256-bit `usedLeafBitmap` burn blocks replay without mutating any other leaf bit.
-- **Measured EVM Gas (`depth = 10`, Cancun & Prague EIP-7623 identical):** `verifyView = 30,587` gas; `verifyAndBurn` full tx = `93,588` gas (0 EIP-7623 penalty).
+- **Machine-checked byte-level EVM/Yul refinement theorems (`formal/YulEquiv.lean`, 6 theorems):**
+  1. `QVault.Yul.yul_recoverLeafHash_memory_safe` — proves every memory write in `_recoverLeafHash` lies strictly in `[leafPtr, leafPtr + 895]`, justifying `assembly ("memory-safe")`.
+  2. `QVault.Yul.yul_recoverLeafHash_refines_spec` — proves all 46 overlapping 32-byte `mstore(pkWrite + 16*i, x)` writes pack the exact 773-byte leaf preimage without aliasing `stepPtr = leafPtr + 800`, and match the functional spec + digit sum.
+  3. `QVault.Yul.yul_recoverLeafHash_exact_122_keccaks` — proves the Yul machine executes strictly `122` chain-step `KECCAK256` opcodes (`123` total including leaf hash) whenever `digitSum = 200`.
+  4. `QVault.Yul.yul_ascendMerkle_memory_safe` — proves every write in `_ascendMerkle` lies strictly in `[nodePtr, nodePtr + 127]` (`[nodePtr, nodePtr + 101]`).
+  5. `QVault.Yul.yul_ascendMerkle_refines_xmss` — proves Yul's `switch and(idx, 1)` loop refines `QVault.ascendProof` with exact 102-byte domain-separated node preimages.
+  6. `QVault.Yul.yul_ascendMerkle_recovers_merkleRoot` — composes directly with `QVault.xmss_merkle_soundness` to prove end-to-end Merkle root recovery for any depth `d` and leaf `idx < 2^d`.
+- **Measured EVM Gas (`depth = 10`, Cancun & Prague EIP-7623 identical):** `verifyView = 30,587` gas (`30,587`–`30,687` across all 1,024 leaves; Browser WASM `185.8 ms` depth-10 keygen + grind + sign verified directly on Prague EVM at `30,617` gas); `verifyAndBurn` full tx = `93,588` gas (0 EIP-7623 penalty).
 
 ---
 

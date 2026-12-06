@@ -6,4 +6,4 @@ package «qvault_proofs» where
 
 @[default_target]
 lean_lib «QVaultProofs» where
-  roots := #[`QVaultProofs]
+  roots := #[`QVaultProofs, `YulEquiv]

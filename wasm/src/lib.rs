@@ -8,6 +8,8 @@ mod wots;
 mod xmss;
 #[path = "../../src/abi.rs"]
 mod abi;
+#[path = "../../src/wotsc.rs"]
+mod wotsc;
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::RefCell;
@@ -168,6 +170,7 @@ fn dispatch(req_bytes: &[u8]) -> Result<Value, String> {
         "sign_safe_tx" => op_sign_safe_tx(&v),
         "encode_safe_freeze" => op_encode_safe_freeze(&v),
         "sign_safe_rotate" => op_sign_safe_rotate(&v),
+        "wotsc_sign_and_verify" => op_wotsc_sign_and_verify(&v),
         other => Err(format!("Unknown WASM op `{other}`")),
     }
 }
@@ -718,5 +721,82 @@ fn op_sign_safe_rotate(v: &Value) -> Result<Value, String> {
         "sig_bytes": sig.total_bytes(),
         "verified_locally": true,
         "rotate_calldata": to_hex(&calldata)
+    }))
+}
+
+fn op_wotsc_sign_and_verify(v: &Value) -> Result<Value, String> {
+    let chain_id = req_u64(v, "chain_id")?;
+    let vault_address = parse_address(req_str(v, "vault_address")?)?;
+    let vault_salt = parse_bytes32(req_str(v, "vault_salt_hex")?)?;
+    let root_epoch = v.get("root_epoch").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    let tree_depth = req_u64(v, "tree_depth")? as u8;
+    if tree_depth == 0 || tree_depth > 14 {
+        return Err("WOTS+C-128 tree_depth must be between 1 and 14".to_string());
+    }
+    let master_seed = parse_bytes32(req_str(v, "master_seed_hex")?)?;
+    let leaf_index = v.get("leaf_index").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    let randomizer = parse_bytes32(req_str(v, "randomizer_hex")?)?;
+    let action_hash = parse_bytes32(req_str(v, "action_hash_hex")?)?;
+
+    let tree = wotsc::WotsCXmssTree::build(&master_seed, chain_id, &vault_salt, root_epoch, tree_depth);
+    let (counter, sig, proof) = tree.sign(
+        &master_seed,
+        chain_id,
+        &vault_address,
+        root_epoch,
+        leaf_index,
+        &randomizer,
+        &action_hash,
+    );
+    let digest = wotsc::wotsc_message_digest(
+        chain_id,
+        &vault_address,
+        root_epoch,
+        leaf_index,
+        &randomizer,
+        counter,
+        &action_hash,
+    );
+    let (digits, digit_sum) = wotsc::extract_base8_digits(&digest);
+    let verifier_hashes: u32 = digits.iter().map(|&d| (wotsc::WOTSC_MAX_STEP - d) as u32).sum();
+    if digit_sum != wotsc::WOTSC_TARGET_SUM || verifier_hashes != 122 {
+        return Err("WOTS+C-128 target-sum invariant violated".to_string());
+    }
+    if !tree.verify(
+        chain_id,
+        &vault_address,
+        root_epoch,
+        leaf_index,
+        &randomizer,
+        counter,
+        &action_hash,
+        &sig,
+        &proof,
+    ) {
+        return Err("WASM WOTS+C-128 self-verification failed".to_string());
+    }
+
+    let proof_hex: Vec<String> = proof.iter().map(|p| to_hex(p)).collect();
+    Ok(json!({
+        "scheme": "WOTS+C-128",
+        "w": wotsc::WOTSC_W,
+        "L": wotsc::WOTSC_LEN,
+        "T": wotsc::WOTSC_TARGET_SUM,
+        "xmss_root": to_hex(&tree.root),
+        "vault_salt": to_hex(&vault_salt),
+        "vault_addr": to_hex(&vault_address),
+        "depth": tree_depth,
+        "total_leaves": 1u32 << tree_depth,
+        "leaf_index": leaf_index,
+        "randomizer": to_hex(&randomizer),
+        "counter": counter,
+        "action_hash": to_hex(&action_hash),
+        "digit_sum": digit_sum,
+        "constant_verifier_hashes": verifier_hashes,
+        "sig_bytes": sig.len(),
+        "total_proof_bytes": sig.len() + 32 + 4 + 4 + proof.len() * 32,
+        "wots_sig": to_hex(&sig),
+        "merkle_proof": proof_hex,
+        "verified_locally": true
     }))
 }
