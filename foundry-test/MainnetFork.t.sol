@@ -259,14 +259,13 @@ contract MainnetForkIntegrationTest is TestBase {
         return ICanonicalSafe(proxy);
     }
 
-    function _execRealSafe(
+    function _signRealSafe(
         ICanonicalSafe safe,
         address to,
         uint256 value,
         bytes memory data,
-        uint8 operation,
-        bool shouldRevert
-    ) internal {
+        uint8 operation
+    ) internal view returns (bytes memory) {
         bytes32 txHash = safe.getTransactionHash(
             to,
             value,
@@ -280,7 +279,18 @@ contract MainnetForkIntegrationTest is TestBase {
             safe.nonce()
         );
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, txHash);
-        bytes memory sig = abi.encodePacked(r, s, v);
+        return abi.encodePacked(r, s, v);
+    }
+
+    function _execRealSafe(
+        ICanonicalSafe safe,
+        address to,
+        uint256 value,
+        bytes memory data,
+        uint8 operation,
+        bool shouldRevert
+    ) internal {
+        bytes memory sig = _signRealSafe(safe, to, value, data, operation);
         if (shouldRevert) {
             vm.expectRevert();
             safe.execTransaction(to, value, data, operation, 0, 0, 0, address(0), payable(address(0)), sig);
