@@ -698,6 +698,11 @@ pub fn render_web_ui() -> String {
   .scan-kv:first-of-type {{ border-top: none; }}
   .scan-kv .k {{ color: var(--muted); }}
   @media (max-width: 640px) {{ .scan-kv {{ grid-template-columns: 1fr; gap: 2px; }} }}
+  .idx-table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  .idx-table th {{ text-align: left; font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; padding: 8px 10px; border-bottom: 1px solid var(--border); }}
+  .idx-table td {{ padding: 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }}
+  .idx-table tr:last-child td {{ border-bottom: none; }}
+  .idx-table tr:hover td {{ background: var(--subtle); }}
   h1 {{ margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.25; }}
   .lead {{ margin: 8px 0 22px; color: var(--muted); font-size: 15px; max-width: 720px; }}
   .mode-bar {{
@@ -844,6 +849,39 @@ pub fn render_web_ui() -> String {
     </div>
 
     <div id="scan-result"></div>
+
+    <!-- LIVE DAO SAFE & NOTABLE ACCOUNT QUANTUM EXPOSURE INDEX -->
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:10px;">
+        <div>
+          <div class="section-title" style="margin:0;">Live Ethereum &amp; L2 DAO Safe Quantum Exposure Index</div>
+          <div id="dao-idx-summary" style="font-size:12.5px;color:var(--muted);margin-top:2px;">Probing 9 major DAO Safe multisigs &amp; notable accounts live on Ethereum, Arbitrum, and Optimism…</div>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="chip" onclick="filterDaoIndex('all')">All</button>
+          <button type="button" class="chip" onclick="filterDaoIndex('safe')">DAO Safes</button>
+          <button type="button" class="chip" onclick="filterDaoIndex('eoa')">EIP-7702 / EOAs</button>
+          <button type="button" class="chip" onclick="filterDaoIndex('l2')">L2s</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="idx-table">
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Network</th>
+              <th>Signers / Type</th>
+              <th>Executed Txs</th>
+              <th>PQ Protection</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="dao-idx-body">
+            <tr><td colspan="6" style="color:var(--muted);">Loading live on-chain RPC probes…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
 
     <div class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
@@ -1268,6 +1306,7 @@ async function initEngine() {{
       }}
       switchMode('scan');
       runQuantumScan(true);
+      loadDaoIndex();
     }}
     fetch('https://api.github.com/repos/regitxx/qvault')
       .then(r => r.ok ? r.json() : null)
@@ -2662,6 +2701,111 @@ Calldata Hex: ${{sig.execute_calldata.slice(0, 140)}}… (${{(sig.execute_callda
     logTelemetry('wasm_demo_proof', {{ chain_id: 8453, tree_depth: 10 }});
   }} catch (e) {{
     out.innerHTML = `<div class="alert alert-bad">${{escHtml(e.message)}}</div>`;
+  }}
+}}
+
+const DAO_INDEX_TARGETS = [
+  {{ name: 'GnosisDAO Safe', chainId: 1, kind: 'safe', addr: '0x849D52316331967b6fF1198e5E32A0eB168D039d' }},
+  {{ name: 'Uniswap Accountability', chainId: 1, kind: 'safe', addr: '0x3B59C6d0034490093460787566dc5D6cE17F2f9C' }},
+  {{ name: 'Aave Guardian', chainId: 1, kind: 'safe', addr: '0xCA76Ebd8617a03126B6FB84F9b1c1A0fB71C2633' }},
+  {{ name: 'CoW DAO Safe', chainId: 1, kind: 'safe', addr: '0xcA771eda0c70aA7d053aB1B25004559B918FE662' }},
+  {{ name: 'SafeDAO Treasury', chainId: 1, kind: 'safe', addr: '0x0DA0C3e52C977Ed3cBc641fF02DD271c3ED55aFe' }},
+  {{ name: 'Lido Multisig', chainId: 1, kind: 'safe', addr: '0x73b047fe6337183A454c5217241D780a932777bD' }},
+  {{ name: 'Arbitrum Security Council', chainId: 42161, kind: 'safe', addr: '0xF06E95eF589D9c38af242a8AAee8375f14023F85' }},
+  {{ name: 'Optimism Foundation Safe', chainId: 10, kind: 'safe', addr: '0x2501c477D0A35545a387Aa4A3EEe4292A9a8B3F0' }},
+  {{ name: 'vitalik.eth', chainId: 1, kind: 'eoa', addr: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' }},
+];
+let daoIndexRows = [];
+let daoIndexFilter = 'all';
+
+function filterDaoIndex(f) {{
+  daoIndexFilter = f;
+  renderDaoIndex();
+}}
+
+function renderDaoIndex() {{
+  const tbody = document.getElementById('dao-idx-body');
+  if (!tbody) return;
+  const rows = daoIndexRows.filter(r => {{
+    if (daoIndexFilter === 'safe') return r.kind === 'safe';
+    if (daoIndexFilter === 'eoa') return r.kind === 'eoa';
+    if (daoIndexFilter === 'l2') return r.chainId !== 1;
+    return true;
+  }});
+  if (!rows.length) {{
+    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">No matching accounts.</td></tr>';
+    return;
+  }}
+  tbody.innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${{escHtml(r.name)}}</strong><div style="font-size:11.5px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${{r.addr.slice(0, 8)}}…${{r.addr.slice(-4)}}</div></td>
+      <td>${{escHtml(CHAINS[r.chainId]?.name || String(r.chainId))}}</td>
+      <td>${{escHtml(r.typeLabel)}}</td>
+      <td><code>${{r.txCount.toLocaleString()}}</code></td>
+      <td><span class="pill ${{r.pillCls}}">${{escHtml(r.statusText)}}</span></td>
+      <td style="text-align:right;white-space:nowrap;"><button type="button" class="secondary" style="padding:4px 9px;font-size:12px;" onclick="quickScan('${{r.addr}}', ${{r.chainId}}); window.scrollTo({{top:120,behavior:'smooth'}});">Inspect</button></td>
+    </tr>
+  `).join('');
+}}
+
+async function loadDaoIndex() {{
+  const sumEl = document.getElementById('dao-idx-summary');
+  try {{
+    const t0 = performance.now();
+    const byChain = new Map();
+    for (const item of DAO_INDEX_TARGETS) {{
+      if (!byChain.has(item.chainId)) byChain.set(item.chainId, []);
+      byChain.get(item.chainId).push(item);
+    }}
+    const resultsMap = new Map();
+    await Promise.all(Array.from(byChain.entries()).map(async ([cid, items]) => {{
+      const calls = [];
+      for (const it of items) {{
+        calls.push({{ method: 'eth_getCode', params: [it.addr, 'latest'] }});
+        calls.push({{ method: 'eth_getTransactionCount', params: [it.addr, 'latest'] }});
+        calls.push({{ method: 'eth_call', params: [{{ to: it.addr, data: '0xa0e67e2b' }}, 'latest'] }});
+        calls.push({{ method: 'eth_call', params: [{{ to: it.addr, data: '0xe75235b8' }}, 'latest'] }});
+        calls.push({{ method: 'eth_call', params: [{{ to: it.addr, data: '0xaffed0e0' }}, 'latest'] }});
+        calls.push({{ method: 'eth_getStorageAt', params: [it.addr, SAFE_GUARD_SLOT, 'latest'] }});
+      }}
+      const res = await rpcBatch(cid, calls);
+      items.forEach((it, idx) => {{
+        const off = idx * 6;
+        const code = res[off]?.result || '0x';
+        const eoaNonce = parseInt(res[off + 1]?.result || '0x0', 16);
+        const owners = code.length > 2 ? decodeSafeOwners(res[off + 2]?.result) : [];
+        const threshold = res[off + 3]?.result && res[off + 3].result !== '0x' ? parseInt(res[off + 3].result, 16) : 0;
+        const safeNonce = res[off + 4]?.result && res[off + 4].result !== '0x' ? parseInt(res[off + 4].result, 16) : 0;
+        const gHex = res[off + 5]?.result && res[off + 5].result.length >= 66 ? '0x' + res[off + 5].result.slice(-40) : '0x0000000000000000000000000000000000000000';
+        const hasGuard = gHex !== '0x0000000000000000000000000000000000000000';
+        const is7702 = code.startsWith('0xef0100') && code.length === 48;
+        let typeLabel = 'Classical EOA';
+        let txCount = eoaNonce;
+        let statusText = eoaNonce > 0 ? 'Exposed (secp256k1)' : 'Hash-Hidden';
+        let pillCls = eoaNonce > 0 ? 'pill-bad' : 'pill-warn';
+        if (owners.length > 0 && threshold > 0) {{
+          typeLabel = `Safe ${{threshold}}-of-${{owners.length}} ECDSA`;
+          txCount = safeNonce;
+          statusText = hasGuard ? 'Guard Attached' : 'No PQ Guard';
+          pillCls = hasGuard ? 'pill-warn' : 'pill-bad';
+        }} else if (is7702) {{
+          typeLabel = 'EIP-7702 EOA (0xef0100)';
+          txCount = eoaNonce;
+          statusText = 'Root ECDSA Exposed';
+          pillCls = 'pill-bad';
+        }}
+        resultsMap.set(it.addr + ':' + cid, {{ ...it, typeLabel, txCount, statusText, pillCls, protected: false }});
+      }});
+    }}));
+    daoIndexRows = DAO_INDEX_TARGETS.map(it => resultsMap.get(it.addr + ':' + it.chainId)).filter(Boolean);
+    const exposedCnt = daoIndexRows.filter(r => r.pillCls === 'pill-bad').length;
+    const ms = Math.round(performance.now() - t0);
+    if (sumEl) {{
+      sumEl.textContent = `Live on-chain probe (${{ms}} ms): ${{exposedCnt}} / ${{daoIndexRows.length}} iconic Ethereum & L2 accounts currently have zero post-quantum protection.`;
+    }}
+    renderDaoIndex();
+  }} catch (e) {{
+    if (sumEl) sumEl.textContent = 'Live RPC probe temporarily unavailable — paste any address above to scan directly.';
   }}
 }}
 
