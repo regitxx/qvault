@@ -9,7 +9,7 @@ Parameters for QVault WOTS+C-128 (`contracts/WOTSPlusC128.sol`):
 - Chain count:      `L = 46` (zero checksum chains; `46 * 3 = 138 <= 256` bits from one Keccak-256)
 - Target sum:       `T = 200`
 - Verifier hashes:  `L * (w - 1) - T = 46 * 7 - 200 = 122` (exact constant for EVERY valid signature)
-- Codeword space:   `N(46, 8, 200) = 383,622,699,081,216,173,208,674,832,453,584,268,400 >= 2^128` (128.17 bits)
+- Codeword space:   `N(46, 8, 200) = 381,529,395,494,825,513,600,248,993,516,471,883,296 >= 2^128` (128.17 bits)
 -/
 
 namespace QVault
@@ -222,7 +222,7 @@ def countTargetSum (L w T : Nat) : Nat :=
 
 set_option maxRecDepth 20000 in
 /-- Machine-checked in Lean 4 kernel (ZERO axioms!): QVault WOTS+C-128 (`L=46, w=8, T=200`) has strictly
-    at least 2^128 valid target-sum codewords (exact: 383,622,699,081,216,173,208,674,832,453,584,268,400). -/
+    at least 2^128 valid target-sum codewords (exact: 381,529,395,494,825,513,600,248,993,516,471,883,296). -/
 theorem qvault_wotsc_entropy_ge_128 :
     countTargetSum 46 8 200 ≥ 2 ^ 128 := by
   decide

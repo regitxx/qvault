@@ -37,7 +37,7 @@ Out of scope for the `v0.5` Solidity audit (unless separately requested): Rust C
   2. `QVault.chain_roundtrip_correctness` — signing `0 -> d` and verifying `d -> M` recovers exact `0 -> M` endpoint.
   3. `QVault.forgery_requires_preimage_or_collision` — distinct forged codeword reduces to either inverting `>= 1` step of `F` or finding a forward chain collision.
   4. `QVault.qvault_wotsc_exact_122_hashes` — every valid `WOTS+C-128` signature executes strictly `122` verifier chain hashes (constant gas).
-  5. `QVault.qvault_wotsc_entropy_ge_128` (**0 axioms**) — kernel-evaluated exact DP proof that `N(46, 8, 200) = 383,622,699,081,216,173,208,674,832,453,584,268,400 >= 2^128` (`128.17` bits).
+  5. `QVault.qvault_wotsc_entropy_ge_128` (**0 axioms**) — kernel-evaluated exact DP proof that `N(46, 8, 200) = 381,529,395,494,825,513,600,248,993,516,471,883,296 >= 2^128` (`128.17` bits).
   6. `QVault.qvault_wotsc_fits_single_keccak` (**0 axioms**) — `46 * 3 = 138 <= 256`.
   7. `QVault.xmss_merkle_soundness` — Merkle authentication path ascension equals bottom-up `merkleRoot` for arbitrary depth `d`.
   8. `QVault.burnBit_sets_target` & `QVault.burnBit_preserves_other_bits` — 256-bit `usedLeafBitmap` burn blocks replay without mutating any other leaf bit.

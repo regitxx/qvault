@@ -9,7 +9,7 @@ pragma solidity ^0.8.28;
 ///         - Winternitz base:  w = 8  (3-bit digits 0..7, max step M = 7)
 ///         - Chain count:      L = 46 (46 * 16 = 736-byte signature; 46 * 3 = 138 <= 256 bits from 1 keccak256)
 ///         - Target sum:       T = 200 (enforces incomparable antichain encoding; eliminates checksum chains)
-///         - Codeword entropy: N(46, 8, 200) = 383,622,699,081,216,173,208,674,832,453,584,268,400 >= 2^128 (128.17 bits)
+///         - Codeword entropy: N(46, 8, 200) = 381,529,395,494,825,513,600,248,993,516,471,883,296 >= 2^128 (128.17 bits)
 ///         - Verifier work:    EXACTLY L*(w-1) - T = 46*7 - 200 = 122 Keccak-256 chain steps (100% constant gas!)
 ///         - Signer grinding:  ~913 expected Keccak-256 hashes (~0.2 ms in Rust, ~1.5 ms in Browser WASM)
 library WOTSPlusC128 {
